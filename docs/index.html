@@ -6,14 +6,16 @@
   <meta name="color-scheme" content="light">
   <meta name="referrer" content="no-referrer">
   <title>TimeWorks | Attendance & Payroll</title>
-  <link rel="stylesheet" href="styles.css?v=20261225-kiosk">
+  <link rel="icon" type="image/png" sizes="256x256" href="mike-solution-icon.png?v=20261225">
+  <link rel="apple-touch-icon" href="mike-solution-icon.png?v=20261225">
+  <link rel="stylesheet" href="styles.css?v=20261225-mike-solution">
   <script defer src="config.js?v=20261225-cloud"></script>
   <script defer src="app.js?v=20261225-kiosk"></script>
 </head>
 <body>
 <div id="login" class="login-wrap hidden">
   <section class="login-card">
-    <div class="brand"><span class="brand-icon">T</span><div>TimeWorks<small>WORKFORCE MANAGEMENT</small></div></div>
+    <div class="brand"><img class="brand-icon brand-mark" src="mike-solution-icon.png?v=20261225" width="42" height="42" alt=""><div>TimeWorks<small>MIKE SOLUTION</small></div></div>
     <div class="login-tabs" role="group" aria-label="Account type"><button id="employee-access" class="btn primary" type="button" aria-pressed="true">Employee</button><button id="admin-access" class="btn outline" type="button" aria-pressed="false">Administrator</button></div>
     <h1 id="login-title">Employee access</h1><p id="login-intro" class="muted">Enter your employee ID to open your personal dashboard.</p>
     <form id="employee-login-form"><label>Employee ID<input id="employee-id" name="employee_id" required maxlength="30" autocomplete="username" autocapitalize="characters" placeholder="EMP-002"></label><button id="employee-login-submit" class="btn primary full" type="submit">Continue</button></form>
@@ -26,7 +28,7 @@
 <div id="app" class="shell hidden">
   <div id="menu-backdrop" class="menu-backdrop hidden" aria-hidden="true"></div>
   <aside class="sidebar" id="sidebar" aria-label="Workspace menu">
-    <div class="sidebar-heading"><div class="brand"><span class="brand-icon">T</span><div>TimeWorks<small>WORKFORCE MANAGEMENT</small></div></div><button id="menu-close" class="icon-btn mobile-only" type="button" aria-label="Close menu">×</button></div>
+    <div class="sidebar-heading"><div class="brand"><img class="brand-icon brand-mark" src="mike-solution-icon.png?v=20261225" width="42" height="42" alt=""><div>TimeWorks<small>MIKE SOLUTION</small></div></div><button id="menu-close" class="icon-btn mobile-only" type="button" aria-label="Close menu">×</button></div>
     <div class="workspace"><span class="workspace-logo">TW</span><div><b>Workforce</b><small>Philippine operations</small></div></div>
     <nav id="nav" aria-label="Main navigation">
       <button data-view="dashboard" class="nav active"><span>▦</span> Overview</button>

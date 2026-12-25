@@ -212,3 +212,7 @@ dialog{max-height:calc(100vh - 24px);max-height:calc(100dvh - 24px);overflow:aut
 .kiosk-link{text-decoration:none;display:inline-flex;align-items:center;justify-content:center}
 #kiosk-settings-panel{margin-bottom:18px}#kiosk-settings-panel .panel-head{flex-wrap:wrap}
 @media(max-width:450px){.kiosk-wrap{padding:16px 12px}.kiosk-card{padding:18px!important}.kiosk-camera{max-height:290px}.kiosk-footer{flex-wrap:wrap}}
+
+/* Mike Solution brand emblem, from the supplied logo. */
+.brand .brand-mark{display:block;width:42px;height:42px;flex:0 0 42px;object-fit:contain;background:#000;border-radius:10px;box-shadow:0 3px 10px #07152624}
+.brand>div{min-width:0}
