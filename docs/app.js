@@ -21,7 +21,7 @@
   const photoURL=s=>photoIsValid(s)?'data:image/jpeg;base64,'+s:'';
   const photoIsFresh=p=>Number.isFinite(Date.parse(p.captured_at))&&Date.parse(p.captured_at)>=Date.now()-PHOTO_TTL_MS;
 
-  const state = {profile:null,people:[],records:[],departments:[],departmentError:false,view:'dashboard',entry:null,loginMode:'employee',pendingCode:'',loginBusy:false,faceEnrolled:false,facePending:false,faceLegacy:false,faceStoreError:false,enrollmentId:null,enrollmentList:[],enrollmentListError:false,client:null,stream:null,models:null,busy:false,photos:[],photoError:false};
+  const state = {profile:null,people:[],records:[],departments:[],departmentError:false,view:'dashboard',entry:null,loginMode:'employee',pendingCode:'',deviceRequest:null,deviceRequests:[],loginBusy:false,faceEnrolled:false,facePending:false,faceLegacy:false,faceStoreError:false,enrollmentId:null,enrollmentList:[],enrollmentListError:false,client:null,stream:null,models:null,busy:false,photos:[],photoError:false};
   // Schedules are wall-clock Philippine times, not UTC instants.
   const NEW_DEPARTMENT='__new_department__';
   const PROFILE_FIELDS='id,employee_code,full_name,department,role,active,created_at,updated_at,shift_start,shift_end,break_minutes';
@@ -310,7 +310,7 @@
     $('signout-label').textContent='Sign out';
     document.querySelectorAll('.admin-only').forEach(x=>x.classList.toggle('hidden',!isAdmin()));
     $('nav-payroll').classList.toggle('hidden',!isAdmin());$('currency-setting').classList.toggle('hidden',!isAdmin());
-    $('view-payroll').inert=!isAdmin();$('employee-dialog').inert=!isAdmin();
+    $('view-payroll').inert=!isAdmin();$('employee-dialog').inert=!isAdmin();$('activation-dialog').inert=!isAdmin();$('device-requests').classList.toggle('hidden',!cloud||!isAdmin());
     $('settings-connection').innerHTML='<div class="setting-line"><span>Mode</span><strong>'+ (cloud?'Supabase cloud':'Local demo')+'</strong></div><div class="setting-line"><span>Account</span><strong>'+esc(state.profile.employee_code)+'</strong></div>';
     renderDashboard(); renderClock(); renderRecords(); if(isAdmin()){renderEmployees();renderShiftSettings();}else {$('employees-table').innerHTML='';$('shift-department').innerHTML='';$('department-suggestions').innerHTML='';$('shift-settings-panel').classList.add('hidden');}renderPayroll();
   }
@@ -345,29 +345,30 @@
   const demoAdminEmail='admin@timeworks.test',demoAdminPass='TimeWorksDemo!';
   function setLoginMode(mode){
     state.loginMode=mode;
-    const employee=mode==='employee',admin=mode==='admin';
+    const employee=mode==='employee',admin=mode==='admin',setup=mode==='setup';
     $('employee-login-form').classList.toggle('hidden',!employee);
-    $('login-form').classList.toggle('hidden',employee);
+    $('login-form').classList.toggle('hidden',!admin);
+    $('activation-form').classList.toggle('hidden',!setup);
     $('employee-access').className='btn '+(admin?'outline':'primary');
     $('admin-access').className='btn '+(admin?'primary':'outline');
     $('employee-access').setAttribute('aria-pressed',String(!admin));
     $('admin-access').setAttribute('aria-pressed',String(admin));
-    $('login-title').textContent=employee?'Employee access':admin?'Administrator login':'Register your private device';
-    $('login-intro').textContent=employee?'Enter your Employee ID to open your personal dashboard.':admin?'Sign in with your administrator account.':'First-time secure sign-in for '+state.pendingCode+'. After setup, continue using your ID while the account session is active.';
+    $('login-title').textContent=employee?'Employee access':admin?'Administrator login':'Activate your private device';
+    $('login-intro').textContent=employee?'Enter your Employee ID to open your personal dashboard.':admin?'Sign in with your administrator account.':'Your first device needs approval for '+state.pendingCode+'. After approval, use only your Employee ID while the device remains signed in.';
     $('demo-login-note').classList.toggle('hidden',cloud);
     $('demo-login-note').textContent=cloud?'':admin?'Demo administrator: admin@timeworks.test / TimeWorksDemo! (test data only).':'Try Employee ID EMP-002 or EMP-003. This browser-only demo is not real authentication.';
     $('forget-session').classList.toggle('hidden',!cloud);
     $('login-error').textContent='';
-    $('auth-password').value='';
+    $('auth-password').value='';$('device-reference').textContent=setup?state.deviceRequest?.request_id||'':'';
   }
   function clearEntry(){
-    setMenu(false);closeSnapshot();stopCamera();
+    setMenu(false);closeSnapshot();stopCamera();closeActivation();
     if($('employee-dialog').open)$('employee-dialog').close();$('employee-form').reset();$('employee-error').textContent='';
     state.entry=null;state.profile=null;state.people=[];state.records=[];state.photos=[];state.departments=[];state.departmentError=false;state.faceEnrolled=false;state.facePending=false;state.faceLegacy=false;state.faceStoreError=false;state.enrollmentId=null;state.enrollmentList=[];state.enrollmentListError=false;
     $('face-consent').checked=false;$('face-message').textContent='Enroll with your administrator present and wait for approval.';hideChallenge();
     ['present-table','present-count','present-photo-note','recent-table','records-table','employees-table','payroll-table','metrics','payroll-metrics','settings-connection','dash-shift','current-shift','welcome','profile-name','profile-role','profile-avatar','punch-message'].forEach(id=>{$(id).innerHTML='';});
     $('app').classList.add('hidden');$('login').classList.remove('hidden');
-    $('employee-id').value='';$('auth-email').value='';$('auth-password').value='';state.pendingCode='';
+    $('employee-id').value='';$('auth-email').value='';$('auth-password').value='';state.pendingCode='';state.deviceRequest=null;
     setLoginMode('employee');
   }
   async function cloudProfile(){
@@ -405,8 +406,8 @@
       }catch(e){$('login-error').textContent=e.message;}
     }
   }
-  $('employee-access').onclick=()=>{if(!state.loginBusy){state.pendingCode='';setLoginMode('employee');}};
-  $('admin-access').onclick=()=>{if(!state.loginBusy){state.pendingCode='';setLoginMode('admin');}};
+  $('employee-access').onclick=()=>{if(!state.loginBusy){state.pendingCode='';state.deviceRequest=null;setLoginMode('employee');}};
+  $('admin-access').onclick=()=>{if(!state.loginBusy){state.pendingCode='';state.deviceRequest=null;setLoginMode('admin');}};
   $('employee-login-form').addEventListener('submit',async e=>{
     e.preventDefault();if(state.loginBusy)return;
     $('login-error').textContent='';
@@ -420,17 +421,49 @@
       }else{
         if(!state.client)throw Error('Cloud client is unavailable. Reload and check your configuration.');
         const session=requireData(await state.client.auth.getSession()).session;
-        if(!session){state.pendingCode=code;setLoginMode('setup');return;}
+        if(!session){
+          const request_id=crypto.randomUUID(),device_secret=Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,'0')).join('');
+          await accountOperation({action:'request',employee_code:code,request_id,device_secret});
+          state.pendingCode=code;state.deviceRequest={request_id,device_secret,expires:Date.now()+1800000};setLoginMode('setup');return;
+        }
         // The ID selects the already-authenticated account; it is never an authentication secret.
         await showApp(checkEmployee(await cloudProfile(),code));
       }
     }catch(err){$('login-error').textContent=err.message;}
     finally{state.loginBusy=false;$('employee-login-submit').disabled=false;}
   });
+  async function accountOperation(body){
+    if(!state.client)throw Error('Cloud account service unavailable.');
+    const result=await state.client.functions.invoke('timeworks-accounts',{body});
+    if(result.error){
+      let feedback;try{feedback=await result.error.context?.json();}catch{}
+      throw Error(feedback?.error||result.error.message||'Cloud account service unavailable.');
+    }
+    if(result.data?.error)throw Error(result.data.error);
+    return result.data;
+  }
+  $('back-to-id').onclick=()=>{if(!state.loginBusy){state.pendingCode='';state.deviceRequest=null;setLoginMode('employee');}};
+  $('activation-form').addEventListener('submit',async e=>{
+    e.preventDefault();if(!cloud||state.loginBusy||state.loginMode!=='setup')return;
+    const code=state.pendingCode,request=state.deviceRequest;
+    $('login-error').textContent='';state.loginBusy=true;$('activation-submit').disabled=true;
+    let signedIn=false;
+    try{
+      if(!code||!request||request.expires<Date.now())throw Error('Request expired. Go back and enter your Employee ID again.');
+      const data=await accountOperation({action:'check',request_id:request.request_id,device_secret:request.device_secret});
+      if(data?.pending){$('login-error').textContent='Not approved yet. Ask your administrator to verify this device.';return;}
+      if(!data?.token_hash)throw Error('Activation could not finish. Return to Employee ID and request again.');
+      requireData(await state.client.auth.verifyOtp({token_hash:data.token_hash,type:'email'}));signedIn=true;
+      await showApp(checkEmployee(await cloudProfile(),code));state.deviceRequest=null;
+    }catch(err){
+      if(signedIn){try{await state.client.auth.signOut({scope:'local'});}catch{}clearEntry();}
+      $('login-error').textContent=err.message;
+    }finally{state.loginBusy=false;$('activation-submit').disabled=false;}
+  });
   $('login-form').addEventListener('submit',async e=>{
-    e.preventDefault();if(state.loginBusy||state.loginMode==='employee')return;
+    e.preventDefault();if(state.loginBusy||state.loginMode!=='admin')return;
     $('login-error').textContent='';state.loginBusy=true;$('auth-login-submit').disabled=true;
-    const mode=state.loginMode,code=state.pendingCode,email=$('auth-email').value.trim(),password=$('auth-password').value;
+    const mode=state.loginMode,email=$('auth-email').value.trim(),password=$('auth-password').value;
     let authenticated=false;
     try{
       if(!cloud){
@@ -443,7 +476,6 @@
         requireData(await state.client.auth.signInWithPassword({email,password}));authenticated=true;
         const profile=await cloudProfile();
         if(mode==='admin'){if(profile.role!=='admin')throw Error('Administrator account required.');await showApp(profile);}
-        else if(mode==='setup')await showApp(checkEmployee(profile,code));
         else throw Error('Invalid login mode.');
       }
     }catch(err){
@@ -487,6 +519,7 @@
     const approve=e.target.closest('[data-approve-face]');if(approve&&isAdmin())approveEnrollment(approve.dataset.approveFace,approve.dataset.enrollmentId,approve);
     const reset=e.target.closest('[data-reset-face]');if(reset&&isAdmin())resetEnrollment(reset.dataset.resetFace,reset.dataset.enrollmentId,reset);
     const edit=e.target.closest('[data-edit]');if(edit&&isAdmin())employeeDialog(edit.dataset.edit);
+    const approval=e.target.closest('[data-device-approve]');if(approval&&isAdmin())approveDevice(approval.dataset.deviceApprove,approval);
     const review=e.target.closest('[data-review]');if(review&&isAdmin())reviewShift(review.dataset.id,review.dataset.review,review);
   });
   ['record-search','record-from','record-to','record-status'].forEach(id=>$(id).addEventListener('input',renderRecords));
@@ -681,10 +714,7 @@
     const form=$('employee-form');form.reset();$('employee-error').textContent='';
     const p=id?state.people.find(x=>x.id===id):null;
     form.elements.existing_id.value=p?.id||'';
-    form.elements.user_id.value=p?.id||'';
-    $('user-id-label').classList.toggle('hidden',!cloud||!!p);
-    $('user-id-help').classList.toggle('hidden',!cloud||!!p);
-    form.elements.user_id.required=cloud&&!p;
+    $('new-account-help').classList.toggle('hidden',!cloud||!!p);
     form.elements.employee_code.value=p?.employee_code||'';
     form.elements.full_name.value=p?.full_name||'';
     form.elements.department.value=p?.department||'';
@@ -697,24 +727,56 @@
   }
   $('employee-form').onsubmit=async e=>{
     e.preventDefault();if(!isAdmin())return;const f=e.target.elements,existing=f.existing_id.value;
-    const row={id:existing||(cloud?f.user_id.value.trim():crypto.randomUUID()),employee_code:f.employee_code.value.trim(),full_name:f.full_name.value.trim(),department:f.department.value.trim(),hourly_rate:Number(f.hourly_rate.value),active:f.active.checked};
+    const row={id:existing||(cloud?null:crypto.randomUUID()),employee_code:f.employee_code.value.trim(),full_name:f.full_name.value.trim(),department:f.department.value.trim(),hourly_rate:Number(f.hourly_rate.value),active:f.active.checked};
     if(!row.employee_code||!row.full_name||!row.department){$('employee-error').textContent='Please fill all required fields.';return;}
     const schedule=readScheduleInputs('employee-shift');
     if(!schedule){$('employee-error').textContent=scheduleError;return;}
     Object.assign(row,schedule);
     const btn=e.target.querySelector('[type="submit"]');btn.disabled=true;
+    const sessionId=state.profile.id;
     try{
       if(cloud){
         if(existing)requireData(await state.client.rpc('update_employee_with_schedule',{p_id:row.id,p_code:row.employee_code,p_name:row.full_name,p_department:row.department,p_rate:row.hourly_rate,p_active:row.active,p_start:row.shift_start,p_end:row.shift_end,p_break:row.break_minutes}));
-        else requireData(await state.client.rpc('create_employee_with_schedule',{p_id:row.id,p_code:row.employee_code,p_name:row.full_name,p_department:row.department,p_rate:row.hourly_rate,p_active:row.active,p_start:row.shift_start,p_end:row.shift_end,p_break:row.break_minutes}));
+        else {const data=await accountOperation({action:'create',employee:row});if(!data?.created)throw Error('Employee account was not created.');}
       }else{
         const d=getDemo();if(d.people.some(p=>p.id!==row.id&&p.employee_code.toUpperCase()===row.employee_code.toUpperCase()))throw Error('Employee code must be unique.');
         const p=d.people.find(x=>x.id===row.id);if(p)Object.assign(p,row);else d.people.push({...row,role:'employee'});saveDemo(d);
       }
-      $('employee-dialog').close();await loadData();render();toast('Employee saved.');
+      if(state.profile?.id!==sessionId||!isAdmin())return;
+      $('employee-dialog').close();await loadData();render();toast('Employee saved. Share their Employee ID.');
     }catch(err){$('employee-error').textContent=err.message;}
     finally{btn.disabled=false;}
   };
+
+  function closeActivation(){
+    state.deviceRequests=[];$('device-request-list').innerHTML='';$('device-request-error').textContent='';
+    if($('activation-dialog').open)$('activation-dialog').close();
+  }
+  $('close-activation').onclick=closeActivation;
+  $('activation-dialog').addEventListener('close',()=>{state.deviceRequests=[];$('device-request-list').innerHTML='';$('device-request-error').textContent='';});
+  $('device-requests').onclick=async()=>{
+    if(!cloud||!isAdmin())return;
+    $('activation-dialog').showModal();await refreshDeviceRequests();
+  };
+  $('refresh-requests').onclick=refreshDeviceRequests;
+  async function refreshDeviceRequests(){
+    if(!cloud||!isAdmin())return;
+    const admin=state.profile.id;const btn=$('refresh-requests');btn.disabled=true;$('device-request-error').textContent='';
+    try{
+      const data=await accountOperation({action:'list'});
+      if(state.profile?.id!==admin||!isAdmin()||!$('activation-dialog').open)return;
+      state.deviceRequests=Array.isArray(data.requests)?data.requests:[];
+      $('device-request-list').innerHTML=state.deviceRequests.length?state.deviceRequests.map(r=>'<div class="notice"><b>'+esc(r.full_name)+' · '+esc(r.employee_code)+'</b><p style="overflow-wrap:anywhere">Device: '+esc(r.request_id)+'</p><p>Requested '+esc(time(r.created_at))+'</p><button class="btn primary full" type="button" data-device-approve="'+esc(r.request_id)+'">Approve device</button></div>').join(''):'<p class="muted">No pending device requests.</p>';
+    }catch(err){$('device-request-error').textContent=err.message;}finally{btn.disabled=false;}
+  }
+  async function approveDevice(id,btn){
+    const r=state.deviceRequests.find(x=>x.request_id===id);
+    if(!cloud||!isAdmin()||!r||btn.disabled)return;
+    if(!confirm('Approve the private device for '+r.full_name+' ('+r.employee_code+')? Confirm their identity in person and match the entire device reference '+r.request_id+' on their screen.'))return;
+    btn.disabled=true;
+    try{const data=await accountOperation({action:'approve',request_id:id});if(!data?.approved)throw Error('Request not approved. Refresh.');toast('Device approved. Ask the employee to check approval.');await refreshDeviceRequests();}
+    catch(err){$('device-request-error').textContent=err.message;}finally{btn.disabled=false;}
+  }
 
   // Required browser-side matching. Cloud templates are obtained only by the authenticated owner.
   const accountKey=()=> (cloud?config.SUPABASE_URL:'demo')+':'+state.profile?.id;
@@ -862,7 +924,7 @@
     }
     throw Error('Unable to save a compact face snapshot. Try again.');
   }
-  async function scanFace(){
+  async function scanFace(enrolling=false){
     if(!$('face-consent').checked||!state.stream||$('camera').readyState<2)throw Error('Enable your camera and confirm the verification notice first.');
     faceMessage('Loading face models and analyzing the camera locally…');await models();
     const camera=$('camera');
@@ -872,10 +934,10 @@
     frame.width=Math.max(1,Math.round(camera.videoWidth*scale));frame.height=Math.max(1,Math.round(camera.videoHeight*scale));
     const ctx=frame.getContext('2d');if(!ctx)throw Error('Camera image capture is unavailable.');
     ctx.drawImage(camera,0,0,frame.width,frame.height);
-    const detections=await faceapi.detectAllFaces(frame,new faceapi.TinyFaceDetectorOptions({inputSize:320,scoreThreshold:.65})).withFaceLandmarks().withFaceDescriptors();
+    const detections=await faceapi.detectAllFaces(frame,new faceapi.TinyFaceDetectorOptions({inputSize:320,scoreThreshold:enrolling?.5:.65})).withFaceLandmarks().withFaceDescriptors();
     if(detections.length!==1)throw Error('Exactly one face must be in the frame. Reposition yourself and try again.');
     const box=detections[0].detection.box;
-    if(box.width<90)throw Error('Move closer to the camera and try again.');
+    if(box.width<(enrolling?70:90))throw Error('Move closer to the camera and try again.');
     const sample=Array.from(detections[0].descriptor);
     if(sample.length!==128||!sample.every(Number.isFinite))throw Error('Face scan failed. Try again in good lighting.');
     return {sample,frame,box,landmarks:detections[0].landmarks};
@@ -959,7 +1021,8 @@
     try{
       // An earlier demo enrollment is locked too, even if the UI is stale.
       if(!cloud&&await vaultRead(key))throw Error('Already enrolled. Contact your administrator for a reset.');
-      const {sample}=await runLiveChallenge();
+      showChallenge("Look straight at the camera. Hold still for a moment.");
+      const {sample}=await scanFace(true);
       if(state.view!=='clock'||!stream||stream!==state.stream||state.profile?.id!==identity||!$('face-consent').checked)throw Error('Enrollment was cancelled.');
       if(cloud){
         const saved=requireData(await state.client.rpc('enroll_face_once',{p_template:sample}));
