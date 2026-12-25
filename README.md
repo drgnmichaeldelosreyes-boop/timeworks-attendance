@@ -1,2 +1,104 @@
-# timeworks-attendance
-Web-Based Attendance and Payroll Management System
+# TimeWorks — Attendance & Payroll
+
+A vanilla HTML/CSS/JavaScript attendance web app, designed to publish on GitHub Pages and connect to a cloud Supabase PostgreSQL database.
+
+## What's included
+
+- Responsive dashboard, employee directory, personal time clock, attendance history, CSV exports and payroll estimates.
+- Demo mode: fictional employee records, add/edit staff, switch administrator/employee views, punch in/out, review shifts, export estimates. Local browser storage; never use demo mode for real employees.
+- Cloud mode: email/password Supabase Authentication, PostgreSQL tables, row-level security, database-enforced role checks, server timestamps, unique open shift per employee, historical hourly rates and controlled approval functions.
+- Optional face verification: one-to-one comparison for the signed-in employee on a private device, with an encrypted local 128-value template and passphrase. No images or templates are sent to the cloud. Manual attendance is always available.
+- Asia/Manila timezone and Philippine peso (PHP).
+
+## Important architecture
+
+GitHub Pages publishes the static frontend; it does **not** run a server or a database. Supabase is the cloud server (Auth, API and PostgreSQL). The database is never stored in GitHub. Do not commit real attendance data, salary records, employee information, passwords, biometric templates or private keys. Login and row-level security are the actual data-access controls.
+
+## Quick demo (no cloud account)
+
+Open a terminal in this extracted folder and run:
+
+```bash
+python -m http.server 8000 --directory docs
+```
+
+Open http://localhost:8000. In Windows, try `py -m http.server 8000 --directory docs` if `python` is unavailable. Manual attendance and demo data work offline; optional face verification downloads the pinned models/library and needs internet and a browser supporting camera access and WebCrypto. Online Pages deployment uses HTTPS.
+
+## Publish using GitHub's web interface
+
+1. Create a GitHub repository named `timeworks-attendance` (choose visibility according to your GitHub plan and policy). Upload **the contents of this extracted folder**, preserving the `docs/` and `supabase/` directories. Do not upload the ZIP instead of its contents.
+2. In repository **Settings → Pages**, under Build and deployment, choose **Deploy from a branch**, branch `main`, folder `/docs`, then Save.
+3. Open the Pages URL shown in Settings after deployment. The demo works before configuring the cloud backend. The included empty `docs/.nojekyll` file disables Jekyll processing.
+
+If using Git locally instead (run from this folder):
+
+```bash
+git init -b main
+git add .
+git commit -m "Initial TimeWorks attendance app"
+git remote add origin https://github.com/YOUR_USERNAME/timeworks-attendance.git
+git push -u origin main
+```
+
+## Activate the cloud database
+
+1. Create a **new** project in [Supabase](https://supabase.com/dashboard). Keep the database password private.
+2. Open its SQL Editor. Copy the contents of `supabase/schema.sql` into a new query and run once. This creates profiles, attendance, restricted policies and RPC functions. Do not rerun against an existing project or overwrite real records. In production, use reviewed migrations.
+3. In Authentication settings, disable new user signups; provision users from the dashboard. Use a strong password policy and enable MFA where supported.
+4. In **Authentication → Users**, add the designated administrator account with a strong password. Copy its Auth user UUID.
+5. In SQL Editor, execute the following, replacing placeholders with the correct UUID and administrator name. This is the only initial admin bootstrapping step.
+
+```sql
+insert into public.profiles (id, employee_code, full_name, department, hourly_rate, role)
+values ('AUTH_USER_UUID', 'EMP-001', 'Company Administrator', 'Administration', 0, 'admin');
+```
+
+6. In Supabase's project API settings (or Connect dialog), copy the project URL and the **publishable key** (or legacy anon public key). Edit `docs/config.js` in GitHub, replace the two placeholder strings, and commit. The publishable/anon key is designed to be public; RLS protects the data. **Never** use a secret/service-role key, database password or private token.
+7. Reload your Pages URL and sign in with the administrator account. If the project URL and public key are configured, cloud mode never silently falls back to local demo.
+8. To create staff accounts, go to Supabase Authentication → Users, provision an account, then copy the account UUID. In TimeWorks → Employees → Add employee, enter that UUID, a unique employee code, name, department and agreed hourly rate. The browser cannot create privileged Auth accounts or promote users to admin.
+
+## How to use
+
+- Staff sign in to their own accounts.
+- In Time clock, choose manual attendance or optional local face verification. For face verification, choose consent, enable your camera, choose an enrollment passphrase (at least eight characters), enroll your own face, then unlock the template with the same passphrase for each face-based punch. An authorized supervisor should verify enrollment independently. You may delete the encrypted template from Settings at any time. If lost, use manual attendance or re-enroll with supervision.
+- Select Time in to begin a shift and Time out to close it. Cloud punches are recorded at PostgreSQL server time. Only one open shift per person is permitted.
+- Admin: Attendance → review completed pending shifts individually. Review evidence and exceptions before approval. Approved shifts count toward the draft payroll; rejected and open shifts do not.
+- Payroll → select date range. Employee rates are captured at time-in, so later rate changes do not retroactively change recorded shifts. Export attendance and draft gross estimates as CSV.
+
+## Payroll definition and limitations
+
+Draft regular gross estimate = sum of **elapsed hours × hourly rate captured at time-in** for approved completed shifts in the selected period. Whole shifts are attributed to the time-in date in Asia/Manila; overnight shifts are not split. Elapsed hours are not necessarily compensable hours. There is no automatic meal-break deduction, overtime, holiday/night differential, rest-day premium, minimum-wage validation, tax, SSS, PhilHealth, Pag-IBIG, leave pay, or legally compliant payslip generation. No net payroll or payment is generated. Review and correct errors using an authorized audited process; establish a payroll policy and correction/reversal workflow before real use. An administrator can review their own shift in this prototype; enable independent review/segregation of duties before production.
+
+## Security and privacy: required production review
+
+This is a functional starter, not a certified payroll or biometric identification system. Face matching is **not liveness detection**, is bypassable in client-side software, and can be wrong. The cloud intentionally stores a method label only; it cannot trust the browser's face-match claim. Never use a local match as the sole basis for pay, access, discipline, or identity. Do not use on shared public devices. Browser-local encrypted data can still be targeted by malicious scripts or compromised devices. Use optional/manual alternatives and an employee privacy notice, independent review, retention/deletion policy, documented lawful basis and privacy impact assessment with your data protection officer before deployment. Never enroll someone without their authorization.
+ 
+Before live deployment: perform a threat model, production security review, privacy and payroll compliance review, validate camera/model performance for authorized employees, use reviewed and self-hosted pinned dependency builds (the prototype loads pinned CDN dependencies), install/update security patches, implement recovery and admin audit/corrections, enforce administrator MFA, restrict dashboard access, configure retention and backups, and test RLS with separate real test accounts. Admins can see all organization records; staff can read only their own records and profile. Actual privacy compliance depends on implementation and organizational practices, not just this code.
+
+## Automated tests
+
+Run `node tests/demo_logic_test.cjs` (Node.js; no dependencies). This logic harness passed during development; it is not a visual browser test. A separate optional Playwright smoke test is included (`python tests/demo_smoke_test.py`, after installing Playwright and Chromium). The local development environment lacked a working Chromium binary, so the full browser test and live cloud/face-model tests were not executed here.
+
+## Deployment smoke test checklist
+
+- Create one admin and two non-admin test accounts. Confirm each staff member sees only their own profile, attendance and draft payroll; confirm an unauthenticated visitor cannot query either table.
+- Attempt direct client INSERT/UPDATE/DELETE to profiles/attendance as staff; expect denied. Call admin-only RPCs as staff; expect denied.
+- Punch in twice from separate tabs; expect one open shift. Try time-out without a shift; expect rejection. Verify recorded timestamps originate on the server.
+- Review an open shift (denied), then close and approve it; verify draft gross pay. Change the employee's hourly rate and verify old shifts retain their captured rate.
+- Enroll with consent and check the camera turns off on exit; try a mismatch, wrong passphrase, and manual fallback; verify cloud tables never contain raw images or descriptors. Test in the actual browsers/devices.
+- Check date-range, search, CSV exports, mobile layout and no-access behavior for deactivated accounts.
+- Do not use real employee data until these tests and production reviews are complete.
+
+## Vibe-coding continuation prompt
+
+> Work on this existing TimeWorks repository. Preserve the vanilla HTML/CSS/JavaScript GitHub Pages frontend, Supabase database schema and server-side authentication/authorization. Add only the requested feature. Keep employee records private, retain the optional manual attendance path, avoid storing images or facial templates in GitHub or Supabase, keep attendance timestamps server-generated, and never expose secret keys. Write and run tests, then explain the change and any deployment steps.
+
+## References
+
+- GitHub Pages: https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages
+- Supabase RLS: https://supabase.com/docs/guides/database/postgres/row-level-security
+- Supabase JS: https://supabase.com/docs/reference/javascript/introduction
+- Face-api.js (MIT): https://github.com/justadudewhohacks/face-api.js/tree/0.22.2
+- Philippines National Privacy Commission: https://privacy.gov.ph/
+ 
+Dependencies are loaded on demand from pinned CDN URLs (Supabase JS 2.49.1, face-api.js 0.22.2 and its matching weights). No third-party library binaries are bundled.

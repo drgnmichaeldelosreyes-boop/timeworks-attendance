@@ -1,0 +1,414 @@
+'use strict';
+(() => {
+  const $ = id => document.getElementById(id);
+  const TZ = 'Asia/Manila', config = window.TIMEWORKS_CONFIG || {};
+  const urlConfigured = !!config.SUPABASE_URL && !config.SUPABASE_URL.startsWith('YOUR_');
+  const keyConfigured = !!config.SUPABASE_PUBLIC_KEY && !config.SUPABASE_PUBLIC_KEY.startsWith('YOUR_');
+  const cloud = urlConfigured || keyConfigured;
+  function validPublicKey(key){
+    if (typeof key !== 'string') return false;
+    if (key.startsWith('sb_publishable_')) return true;
+    try {const payload=key.split('.')[1]; return JSON.parse(atob(payload.replace(/-/g,'+').replace(/_/g,'/'))).role==='anon';}catch{return false;}
+  }
+  function validateConfiguration(){
+    if(!urlConfigured || !keyConfigured || !/^https:\/\/[^\s]+$/.test(config.SUPABASE_URL) || !validPublicKey(config.SUPABASE_PUBLIC_KEY)){
+      throw Error('Invalid cloud configuration. Set a Supabase HTTPS URL and publishable or legacy anon key. Never use or publish secret/service-role credentials; revoke any that were exposed.');
+    }
+  }
+  const DEMO_KEY = 'timeworks-demo-v1';
+  const state = {profile:null,people:[],records:[],view:'dashboard',demoRole:'admin',client:null,stream:null,models:null,busy:false};
+  const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const money = n => new Intl.NumberFormat('en-PH',{style:'currency',currency:'PHP',minimumFractionDigits:2}).format(n);
+  const dateKey = (d=new Date()) => {
+    const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:TZ,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date(d)).filter(x=>x.type!=='literal').map(x=>[x.type,x.value]));
+    return p.year+'-'+p.month+'-'+p.day;
+  };
+  const dateLabel = d => new Intl.DateTimeFormat('en-PH',{timeZone:TZ,month:'short',day:'numeric',year:'numeric'}).format(new Date(d));
+  const time = d => d ? new Intl.DateTimeFormat('en-PH',{timeZone:TZ,hour:'numeric',minute:'2-digit',hour12:true}).format(new Date(d)) : '—';
+  const shiftDay = (key, offset) => dateKey(new Date(new Date(key+'T12:00:00+08:00').getTime()+offset*86400000));
+  const dur = row => row.time_out ? Math.max(0,(new Date(row.time_out)-new Date(row.time_in))/3600000) : 0;
+  const hours = n => n.toFixed(2)+' h';
+  const initials = name => String(name||'?').trim().split(/\s+/).slice(0,2).map(x=>x[0]).join('').toUpperCase();
+  const person = id => state.people.find(p=>p.id===id) || {full_name:'Unknown employee',employee_code:'—',department:'—'};
+  const isAdmin = () => state.profile?.role==='admin';
+  const status = r => r.time_out ? r.status : 'open';
+  const statusText = x => ({open:'Clocked in',pending:'Pending review',approved:'Approved',rejected:'Rejected'}[x]||x);
+  const statusPill = r => '<span class="pill '+esc(status(r))+'">'+esc(statusText(status(r)))+'</span>';
+  const personCell = p => '<div class="person"><span class="avatar">'+esc(initials(p.full_name))+'</span><div><b>'+esc(p.full_name)+'</b><small>'+esc(p.employee_code)+'</small></div></div>';
+  const table = (headers,rows) => rows.length
+    ? '<table><thead><tr>'+headers.map(h=>'<th>'+esc(h)+'</th>').join('')+'</tr></thead><tbody>'+rows.map(row=>'<tr>'+row.map(c=>'<td>'+c+'</td>').join('')+'</tr>').join('')+'</tbody></table>'
+    : '<div class="empty">No records match the current filters.</div>';
+  function toast(msg) {
+    $('toast').textContent=msg; $('toast').classList.remove('hidden');
+    clearTimeout(toast.timer); toast.timer=setTimeout(()=>$('toast').classList.add('hidden'),4000);
+  }
+  function getDemo(){
+    try {const found=JSON.parse(localStorage.getItem(DEMO_KEY));if(found?.people?.length && Array.isArray(found.records))return found;}catch{}
+    const people=[
+      {id:'demo-admin',employee_code:'EMP-001',full_name:'Alex Reyes',department:'Administration',hourly_rate:145,role:'admin',active:true},
+      {id:'demo-staff',employee_code:'EMP-002',full_name:'Mia Cruz',department:'Operations',hourly_rate:85,role:'employee',active:true},
+      {id:'demo-3',employee_code:'EMP-003',full_name:'Daniel Tan',department:'Warehouse',hourly_rate:78,role:'employee',active:true},
+      {id:'demo-4',employee_code:'EMP-004',full_name:'Sofia Ramos',department:'Customer Service',hourly_rate:90,role:'employee',active:true},
+      {id:'demo-5',employee_code:'EMP-005',full_name:'Gabriel Lim',department:'Warehouse',hourly_rate:82,role:'employee',active:true},
+      {id:'demo-6',employee_code:'EMP-006',full_name:'Isabel Santos',department:'E-commerce',hourly_rate:95,role:'employee',active:true}
+    ];
+    const records=[], today=dateKey();
+    for(let offset=6;offset>0;offset--){
+      const day=shiftDay(today,-offset);
+      people.slice(0, offset===6?3:offset===4?5:6).forEach((p,i)=>{
+        const stamp=new Date(day+'T08:'+String(i*3).padStart(2,'0')+':00+08:00').toISOString();
+        records.push({id:'seed-'+offset+'-'+i,user_id:p.id,time_in:stamp,time_out:new Date(new Date(stamp).getTime()+(8+i*.03)*3600000).toISOString(),status:offset===1&&i>3?'pending':'approved',hourly_rate:p.hourly_rate,in_method:'manual',out_method:'manual'});
+      });
+    }
+    const now=Date.now();
+    [people[1],people[3],people[5]].forEach((p,i)=>records.push({id:'seed-today-'+i,user_id:p.id,time_in:new Date(now-(i+1)*3600000).toISOString(),time_out:null,status:'pending',hourly_rate:p.hourly_rate,in_method:'manual'}));
+    const data={people,records};saveDemo(data);return data;
+  }
+  function saveDemo(data){localStorage.setItem(DEMO_KEY,JSON.stringify(data));}
+  function requireData(result){if(result.error)throw Error(result.error.message);return result.data;}
+  async function allRows(name, sortField){
+    const out=[];
+    for(let start=0;;start+=500){
+      const rows=requireData(await state.client.from(name).select('*').order(sortField,{ascending:false}).order('id',{ascending:true}).range(start,start+499));
+      out.push(...rows);if(rows.length<500)break;
+    }
+    return out;
+  }
+  async function loadData(){
+    if(!cloud){
+      const d=getDemo(), id=state.demoRole==='admin'?'demo-admin':'demo-staff';
+      state.profile=d.people.find(p=>p.id===id);
+      state.people=isAdmin()?d.people:[state.profile];
+      state.records=(isAdmin()?d.records:d.records.filter(r=>r.user_id===id)).sort((a,b)=>b.time_in.localeCompare(a.time_in));
+    }else{
+      const user=requireData(await state.client.auth.getUser()).user;
+      if(!user)throw Error('Please sign in.');
+      state.profile=requireData(await state.client.from('profiles').select('*').eq('id',user.id).maybeSingle());
+      if(!state.profile||!state.profile.active)throw Error('Your account has not been activated. Contact your administrator.');
+      [state.people,state.records]=await Promise.all([allRows('profiles','employee_code'),allRows('attendance','time_in')]);
+    }
+  }
+  function openShift(){return state.records.find(r=>r.user_id===state.profile?.id&&!r.time_out);}
+  function myShifts(){return state.records.filter(r=>r.user_id===state.profile?.id);}
+  function shiftSummary(node){
+    const open=openShift(), latest=myShifts()[0], today=dateKey();
+    const latestToday=latest&&dateKey(latest.time_in)===today?latest:null;
+    const shift=open||latestToday;
+    node.innerHTML='<div><span>Current status</span><b>'+ (open?'Clocked in': 'Clocked out')+'</b></div><div><span>Time in</span><b>'+esc(time(shift?.time_in))+'</b></div><div><span>Time out</span><b>'+esc(time(shift?.time_out))+'</b></div><div><span>Elapsed time</span><b>'+ (open?hours(Math.max(0,(Date.now()-new Date(open.time_in))/3600000)):shift?hours(dur(shift)):'—')+'</b></div>';
+  }
+  function metric(label,value,subtitle,icon){return '<div class="metric"><div class="metric-top"><span>'+esc(label)+'</span><span class="metric-icon">'+esc(icon)+'</span></div><div class="metric-value">'+esc(value)+'</div><small>'+esc(subtitle)+'</small></div>';}
+  function renderDashboard(){
+    const today=dateKey(), todayRecords=state.records.filter(r=>dateKey(r.time_in)===today), open=state.records.filter(r=>!r.time_out), pending=state.records.filter(r=>r.time_out&&r.status==='pending');
+    $('welcome').textContent='Good day, '+state.profile.full_name.split(' ')[0];
+    $('metrics').innerHTML=(isAdmin()?[
+      metric('Active employees',state.people.filter(p=>p.active).length,'Across all departments','♙'),
+      metric('Clocked in',open.length,'Currently on shift','◷'),
+      metric('Present today',new Set(todayRecords.map(x=>x.user_id)).size,'Employees with a time-in','✓'),
+      metric('Pending reviews',pending.length,'Completed shifts to review','▤')
+    ]:[
+      metric('Shifts today',todayRecords.length,'Your attendance today','◷'),metric('Hours today',hours(todayRecords.reduce((s,r)=>s+dur(r),0)),'Completed shifts','↗'),
+      metric('Pending reviews',pending.length,'Awaiting administrator','▤'),metric('Hourly rate',money(Number(state.profile.hourly_rate)),'Current regular pay rate','₱')
+    ]).join('');
+    const days=Array.from({length:7},(_,i)=>shiftDay(today,i-6));
+    const counts=days.map(d=>state.records.filter(r=>r.time_out&&dateKey(r.time_in)===d).length);
+    const max=Math.max(1,...counts);
+    $('activity-chart').innerHTML=days.map((d,i)=>'<div class="bar-group"><span class="bar-value">'+counts[i]+'</span><div class="bar '+(i===6?'last':'')+'" style="height:'+Math.max(1,counts[i]/max*88)+'%"></div><span class="bar-label">'+esc(new Intl.DateTimeFormat('en-PH',{timeZone:TZ,weekday:'short'}).format(new Date(d+'T12:00:00+08:00')))+'</span></div>').join('');
+    shiftSummary($('dash-shift'));
+    $('recent-table').innerHTML=attendanceTable(state.records.slice(0,5),false);
+  }
+  function attendanceTable(records,review){
+    const headers=['Employee','Date','Time in','Time out','Hours','Status','Method'];
+    if(review&&isAdmin())headers.push('Review');
+    return table(headers,records.map(r=>{
+      const row=[personCell(person(r.user_id)),esc(dateLabel(r.time_in)),esc(time(r.time_in)),esc(time(r.time_out)),r.time_out?hours(dur(r)):'—',statusPill(r),esc((r.in_method==='local_face'?'Local face':'Manual')+(r.out_method&&r.out_method!==r.in_method?' / '+(r.out_method==='local_face'?'Local face':'Manual'):''))];
+      if(review&&isAdmin())row.push(r.time_out&&r.status==='pending'?'<div class="actions"><button class="btn small outline" data-review="approved" data-id="'+esc(r.id)+'">Approve</button><button class="btn small subtle" data-review="rejected" data-id="'+esc(r.id)+'">Reject</button></div>':'—');
+      return row;
+    }));
+  }
+  function filteredRecords(){
+    const q=$('record-search').value.trim().toLowerCase(), from=$('record-from').value,to=$('record-to').value,st=$('record-status').value;
+    return state.records.filter(r=>{
+      const p=person(r.user_id),date=dateKey(r.time_in);
+      return (!q||(p.full_name+' '+p.employee_code).toLowerCase().includes(q))&&(!from||date>=from)&&(!to||date<=to)&&(!st||status(r)===st);
+    });
+  }
+  function renderRecords(){$('records-table').innerHTML=attendanceTable(filteredRecords(),true);}
+  function renderEmployees(){
+    const q=$('employee-search').value.trim().toLowerCase();
+    const rows=state.people.filter(p=>(p.full_name+' '+p.employee_code+' '+p.department).toLowerCase().includes(q)).sort((a,b)=>a.employee_code.localeCompare(b.employee_code));
+    $('employees-table').innerHTML=table(['Employee','Department','Role','Hourly rate','Status','Action'],rows.map(p=>[personCell(p),esc(p.department),esc(p.role==='admin'?'Administrator':'Employee'),money(Number(p.hourly_rate)),p.active?'<span class="pill approved">Active</span>':'<span class="pill rejected">Inactive</span>','<button class="btn outline small" data-edit="'+esc(p.id)+'">Edit</button>']));
+  }
+  function payrollRows(){
+    const from=$('pay-from').value,to=$('pay-to').value;
+    if(!from||!to||from>to)return [];
+    return state.people.map(p=>{
+      const rows=state.records.filter(r=>r.user_id===p.id&&r.status==='approved'&&r.time_out&&dateKey(r.time_in)>=from&&dateKey(r.time_in)<=to);
+      return {p,shifts:rows.length,h:rows.reduce((n,r)=>n+dur(r),0),pay:Math.round(rows.reduce((n,r)=>n+dur(r)*Number(r.hourly_rate),0)*100)/100};
+    });
+  }
+  function renderPayroll(){
+    const valid=$('pay-from').value&&$('pay-to').value&&$('pay-from').value<=$('pay-to').value;
+    const rows=payrollRows();
+    $('payroll-metrics').innerHTML=[
+      metric('Employees in estimate',rows.filter(r=>r.shifts).length,'With approved shifts','♙'),
+      metric('Approved shifts',rows.reduce((n,r)=>n+r.shifts,0),'Completed and reviewed','✓'),
+      metric('Total elapsed hours',hours(rows.reduce((n,r)=>n+r.h,0)),'Selected pay period','◷'),
+      metric('Draft gross salary',money(rows.reduce((n,r)=>n+r.pay,0)),'Before deductions','₱')
+    ].join('');
+    $('payroll-table').innerHTML=valid?table(['Employee','Department','Approved shifts','Hours','Draft gross pay'],rows.map(r=>[personCell(r.p),esc(r.p.department),String(r.shifts),hours(r.h),'<b>'+money(r.pay)+'</b>'])):'<div class="empty">Select a valid date range.</div>';
+  }
+  function renderClock(){
+    const open=!!openShift(), enabled=state.profile.active;
+    $('clock-state').textContent=open?'Clocked in':'Clocked out';
+    $('clock-state').className='pill '+(open?'open':'neutral');
+    shiftSummary($('current-shift'));
+    $('time-in').disabled=open||!enabled||state.busy;
+    $('time-out').disabled=!open||!enabled||state.busy;
+    $('face-status').textContent=hasFace()?'Enrolled on this device':'Not enrolled';
+    $('face-status').className='pill '+(hasFace()?'approved':'neutral');
+    $('enroll').disabled=!state.stream||state.busy;
+    $('clear-face').disabled=!hasFace()||state.busy;
+  }
+  function render(){
+    $('profile-name').textContent=state.profile.full_name;
+    $('profile-role').textContent=isAdmin()?'Administrator':'Employee';
+    $('profile-avatar').textContent=initials(state.profile.full_name);
+    $('connection-label').textContent=cloud?'Cloud connected':'Demo mode';
+    $('mode-banner').classList.toggle('hidden',cloud);
+    $('signout-label').textContent=cloud?'Sign out':'Switch demo role';
+    document.querySelectorAll('.admin-only').forEach(x=>x.classList.toggle('hidden',!isAdmin()));
+    $('settings-connection').innerHTML='<div class="setting-line"><span>Mode</span><strong>'+ (cloud?'Supabase cloud':'Local demo')+'</strong></div><div class="setting-line"><span>Account</span><strong>'+esc(state.profile.employee_code)+'</strong></div>';
+    renderDashboard(); renderClock(); renderRecords(); if(isAdmin())renderEmployees();renderPayroll();
+  }
+  function navigate(view){
+    if(view==='employees'&&!isAdmin())view='dashboard';
+    if(view!=='clock')stopCamera();
+    state.view=view;
+    document.querySelectorAll('.view').forEach(el=>el.classList.toggle('hidden',el.id!=='view-'+view));
+    document.querySelectorAll('[data-view]').forEach(el=>el.classList.toggle('active',el.dataset.view===view));
+    $('crumb').textContent=({dashboard:'Overview',clock:'Time clock',records:'Attendance',employees:'Employees',payroll:'Payroll',settings:'Settings'})[view];
+    document.querySelector('.sidebar').classList.remove('reveal'); window.scrollTo({top:0});
+  }
+  async function refresh(){try{await loadData();render();toast('Data refreshed.');}catch(e){toast(e.message);}}
+  function tick(){
+    const value=new Intl.DateTimeFormat('en-PH',{timeZone:TZ,hour:'numeric',minute:'2-digit',second:'2-digit',hour12:true}).format(new Date());
+    $('dashboard-clock').textContent=value;$('punch-clock').textContent=value;
+    const label=new Intl.DateTimeFormat('en-PH',{timeZone:TZ,weekday:'long',month:'long',day:'numeric',year:'numeric'}).format(new Date());
+    document.querySelectorAll('.clock-date').forEach(el=>el.textContent=label);$('today-header').textContent=label;
+    if(state.profile){shiftSummary($('current-shift'));shiftSummary($('dash-shift'));}
+  }
+  const script = src => new Promise((resolve,reject)=>{
+    const tag=document.createElement('script'); tag.src=src;tag.onload=resolve;tag.onerror=()=>reject(Error('Dependency could not load. Check your internet connection.'));document.head.append(tag);
+  });
+  async function init(){
+    $('pay-to').value=dateKey();$('pay-from').value=dateKey().slice(0,7)+'-01';tick();setInterval(tick,1000);
+    if(cloud){
+      $('login').classList.remove('hidden');
+      try{
+        validateConfiguration();
+        await script('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.1/dist/umd/supabase.js');
+        state.client=window.supabase.createClient(config.SUPABASE_URL,config.SUPABASE_PUBLIC_KEY,{auth:{persistSession:true,autoRefreshToken:true}});
+        const result=await state.client.auth.getSession();
+        if(result.data.session)await showApp();
+        state.client.auth.onAuthStateChange((event)=>{if(event==='SIGNED_OUT'){stopCamera();state.profile=null;state.people=[];state.records=[];$('app').classList.add('hidden');$('login').classList.remove('hidden');}});
+      }catch(e){$('login-error').textContent=e.message; if(state.client)await state.client.auth.signOut();}
+    }else{
+      await showApp();
+    }
+  }
+  async function showApp(){
+    await loadData();$('login').classList.add('hidden');$('app').classList.remove('hidden');render();navigate('dashboard');
+  }
+  $('login-form').addEventListener('submit',async e=>{
+    e.preventDefault();$('login-error').textContent='';
+    if(!state.client){$('login-error').textContent='Cloud client is unavailable. Reload and check your configuration.';return;}
+    const data=new FormData(e.target),btn=e.target.querySelector('button');btn.disabled=true;
+    try{requireData(await state.client.auth.signInWithPassword({email:data.get('email'),password:data.get('password')}));await showApp();e.target.reset();}
+    catch(err){$('login-error').textContent=err.message;await state.client.auth.signOut();}
+    finally{btn.disabled=false;}
+  });
+  async function switchDemo(){
+    if(state.busy)return; stopCamera();$('face-consent').checked=false;
+    state.demoRole=state.demoRole==='admin'?'employee':'admin';
+    await showApp();toast('Now viewing the '+state.demoRole+' demo account.');
+  }
+  $('signout').onclick=async()=>{if(!cloud){await switchDemo();return;}stopCamera();$('face-consent').checked=false;const {error}=await state.client.auth.signOut();if(error)toast(error.message);};
+  $('demo-switch').onclick=switchDemo;
+  $('refresh').onclick=refresh;
+  $('menu-toggle').onclick=()=>document.querySelector('.sidebar').classList.toggle('reveal');
+  document.addEventListener('click',e=>{
+    const go=e.target.closest('[data-go],[data-view]');if(go)navigate(go.dataset.go||go.dataset.view);
+    const edit=e.target.closest('[data-edit]');if(edit&&isAdmin())employeeDialog(edit.dataset.edit);
+    const review=e.target.closest('[data-review]');if(review&&isAdmin())reviewShift(review.dataset.id,review.dataset.review,review);
+  });
+  ['record-search','record-from','record-to','record-status'].forEach(id=>$(id).addEventListener('input',renderRecords));
+  $('clear-filters').onclick=()=>{['record-search','record-from','record-to','record-status'].forEach(id=>$(id).value='');renderRecords();};
+  $('employee-search').oninput=renderEmployees;
+  ['pay-from','pay-to'].forEach(id=>$(id).addEventListener('input',renderPayroll));
+
+  // CSV cells are formula-safe, quoted and UTF-8 encoded.
+  function csvCell(v){let s=String(v??'');if(/^[\s]*[=+\-@\t\r]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"';}
+  function download(name,rows){
+    const blob=new Blob(['\ufeff'+rows.map(row=>row.map(csvCell).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'});
+    const link=document.createElement('a');link.href=URL.createObjectURL(blob);link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+  }
+  $('export-attendance').onclick=()=>download('timeworks-attendance.csv',[['Employee ID','Employee','Date (Manila)','Time In (ISO)','Time Out (ISO)','Hours','Status','In method','Out method'],...filteredRecords().map(r=>[person(r.user_id).employee_code,person(r.user_id).full_name,dateKey(r.time_in),r.time_in,r.time_out,r.time_out?dur(r).toFixed(4):'',statusText(status(r)),r.in_method,r.out_method])]);
+  $('export-payroll').onclick=()=>{const rows=payrollRows();if(!$('pay-from').value||!$('pay-to').value||$('pay-from').value>$('pay-to').value){toast('Select a valid pay period.');return;}download('timeworks-draft-payroll.csv',[['Employee ID','Employee','Period Start','Period End','Approved Shifts','Elapsed Hours','Draft Gross PHP'],...rows.map(r=>[r.p.employee_code,r.p.full_name,$('pay-from').value,$('pay-to').value,r.shifts,r.h.toFixed(4),r.pay.toFixed(2)])]);};
+
+  async function reviewShift(id,verdict,btn){
+    if(!confirm(verdict==='approved'?'Approve this completed shift for draft payroll?':'Reject this completed shift? It will not be included in draft payroll.'))return;
+    btn.disabled=true;
+    try{
+      if(cloud){requireData(await state.client.rpc('review_attendance',{p_id:id,p_status:verdict}));}
+      else{const data=getDemo(),r=data.records.find(x=>x.id===id);if(!r||!r.time_out||r.status!=='pending')throw Error('Shift already reviewed or not completed.');r.status=verdict;r.reviewed_by=state.profile.id;saveDemo(data);}
+      await loadData();render();toast('Shift '+verdict+'.');
+    }catch(e){toast(e.message);}finally{btn.disabled=false;}
+  }
+  $('add-employee').onclick=()=>employeeDialog();
+  $('close-dialog').onclick=()=>$('employee-dialog').close();
+  function employeeDialog(id){
+    const form=$('employee-form');form.reset();$('employee-error').textContent='';
+    const p=id?state.people.find(x=>x.id===id):null;
+    form.elements.existing_id.value=p?.id||'';
+    form.elements.user_id.value=p?.id||'';
+    $('user-id-label').classList.toggle('hidden',!cloud||!!p);
+    $('user-id-help').classList.toggle('hidden',!cloud||!!p);
+    form.elements.user_id.required=cloud&&!p;
+    form.elements.employee_code.value=p?.employee_code||'';
+    form.elements.full_name.value=p?.full_name||'';
+    form.elements.department.value=p?.department||'';
+    form.elements.hourly_rate.value=p?.hourly_rate??'';
+    form.elements.active.checked=p?.active??true;
+    form.elements.active.disabled=p?.id===state.profile.id&&isAdmin();
+    $('employee-modal-title').textContent=p?'Edit employee':'Add employee';
+    $('employee-dialog').showModal();
+  }
+  $('employee-form').onsubmit=async e=>{
+    e.preventDefault();if(!isAdmin())return;const f=e.target.elements,existing=f.existing_id.value;
+    const row={id:existing||(cloud?f.user_id.value.trim():crypto.randomUUID()),employee_code:f.employee_code.value.trim(),full_name:f.full_name.value.trim(),department:f.department.value.trim(),hourly_rate:Number(f.hourly_rate.value),active:f.active.checked};
+    if(!row.employee_code||!row.full_name||!row.department){$('employee-error').textContent='Please fill all required fields.';return;}
+    const btn=e.target.querySelector('[type="submit"]');btn.disabled=true;
+    try{
+      if(cloud){
+        if(existing)requireData(await state.client.rpc('update_employee',{p_id:row.id,p_code:row.employee_code,p_name:row.full_name,p_department:row.department,p_rate:row.hourly_rate,p_active:row.active}));
+        else requireData(await state.client.rpc('create_employee',{p_id:row.id,p_code:row.employee_code,p_name:row.full_name,p_department:row.department,p_rate:row.hourly_rate,p_active:row.active}));
+      }else{
+        const d=getDemo();if(d.people.some(p=>p.id!==row.id&&p.employee_code.toUpperCase()===row.employee_code.toUpperCase()))throw Error('Employee code must be unique.');
+        const p=d.people.find(x=>x.id===row.id);if(p)Object.assign(p,row);else d.people.push({...row,role:'employee'});saveDemo(d);
+      }
+      $('employee-dialog').close();await loadData();render();toast('Employee saved.');
+    }catch(err){$('employee-error').textContent=err.message;}
+    finally{btn.disabled=false;}
+  };
+
+  // Optional browser-side face verification. No frame or template is transmitted.
+  const faceKey=()=> 'timeworks-face-v1:'+ (cloud?config.SUPABASE_URL:'demo')+':'+state.profile?.id;
+  function hasFace(){try{return !!localStorage.getItem(faceKey());}catch{return false;}}
+  function faceMessage(msg,bad=false){$('face-message').textContent=msg;$('face-message').style.color=bad?'#b23535':'';}
+  function punchMessage(msg,bad=false){$('punch-message').textContent=msg;$('punch-message').className='notice'+(bad?' bad':'');}
+  function clearFace(){
+    if(!hasFace()){toast('No enrollment on this device.');return;}
+    if(!confirm('Delete your local face enrollment? Manual attendance will remain available.'))return;
+    localStorage.removeItem(faceKey());$('face-passphrase').value='';renderClock();faceMessage('Your face enrollment was deleted.');toast('Enrollment removed.');
+  }
+  $('clear-face').onclick=clearFace;$('settings-clear-face').onclick=clearFace;
+  function stopCamera(){
+    if(state.stream){state.stream.getTracks().forEach(track=>track.stop());state.stream=null;}
+    const video=$('camera');video.srcObject=null;video.parentElement.classList.remove('on');$('camera-placeholder').classList.remove('hidden');$('camera-guide').classList.add('hidden');$('camera-toggle').textContent='Enable camera';$('face-passphrase').value='';
+    if(state.profile)renderClock();
+  }
+  $('camera-toggle').onclick=async()=>{
+    if(state.busy)return;
+    if(state.stream){stopCamera();return;}
+    if(!$('face-consent').checked){faceMessage('Please choose the optional verification consent before enabling the camera.',true);return;}
+    if(!navigator.mediaDevices?.getUserMedia){faceMessage('Camera access requires HTTPS or localhost in a supported browser.',true);return;}
+    try{
+      const current=state.profile.id;
+      const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:640},height:{ideal:480}},audio:false});
+      if(state.view!=='clock'||state.profile?.id!==current){stream.getTracks().forEach(t=>t.stop());return;}
+      state.stream=stream;$('camera').srcObject=stream;await $('camera').play();
+      $('camera').parentElement.classList.add('on');$('camera-placeholder').classList.add('hidden');$('camera-guide').classList.remove('hidden');$('camera-toggle').textContent='Disable camera';renderClock();faceMessage('Position your own face within the frame in good lighting.');
+    }catch(e){stopCamera();faceMessage('Camera unavailable: '+e.message,true);}
+  };
+  $('face-consent').onchange=()=>{if(!$('face-consent').checked){stopCamera();faceMessage('Camera disabled. You can continue with manual attendance.');}};
+  async function models(){
+    if(!state.models)state.models=(async()=>{
+      if(!window.faceapi)await script('https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js');
+      const base='https://cdn.jsdelivr.net/gh/justadudewhohacks/face-api.js@0.22.2/weights';
+      await Promise.all([faceapi.nets.tinyFaceDetector.loadFromUri(base),faceapi.nets.faceLandmark68Net.loadFromUri(base),faceapi.nets.faceRecognitionNet.loadFromUri(base)]);
+    })().catch(e=>{state.models=null;throw e;});
+    return state.models;
+  }
+  async function descriptor(){
+    if(!$('face-consent').checked||!state.stream||$('camera').readyState<2)throw Error('Enable your camera and choose consent first.');
+    faceMessage('Loading face models and analyzing the camera locally…');await models();
+    if(!state.stream||!$('face-consent').checked)throw Error('Camera was stopped.');
+    const detections=await faceapi.detectAllFaces($('camera'),new faceapi.TinyFaceDetectorOptions({inputSize:320,scoreThreshold:.65})).withFaceLandmarks().withFaceDescriptors();
+    if(detections.length!==1)throw Error('Exactly one face must be in the frame. Try again or select manual attendance.');
+    if(detections[0].detection.box.width<90)throw Error('Move closer to the camera and try again.');
+    return Array.from(detections[0].descriptor);
+  }
+  const b64=bytes=>btoa(String.fromCharCode(...new Uint8Array(bytes)));
+  const unb64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+  async function faceCryptoKey(passphrase,salt){
+    if(!crypto.subtle)throw Error('Encryption needs a secure browser context (HTTPS or localhost).');
+    if(passphrase.length<8)throw Error('Enter your enrollment passphrase (at least 8 characters).');
+    const source=await crypto.subtle.importKey('raw',new TextEncoder().encode(passphrase),'PBKDF2',false,['deriveKey']);
+    return crypto.subtle.deriveKey({name:'PBKDF2',salt,iterations:250000,hash:'SHA-256'},source,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+  }
+  async function encryptTemplate(desc,passphrase){
+    const salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12));
+    const key=await faceCryptoKey(passphrase,salt);
+    const payload=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,new TextEncoder().encode(JSON.stringify(desc)));
+    return JSON.stringify({v:1,salt:b64(salt),iv:b64(iv),payload:b64(payload)});
+  }
+  async function decryptTemplate(saved,passphrase){
+    try{const obj=JSON.parse(saved),key=await faceCryptoKey(passphrase,unb64(obj.salt));
+      const data=JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(obj.iv)},key,unb64(obj.payload))));
+      if(!Array.isArray(data)||data.length!==128||!data.every(Number.isFinite))throw Error('Invalid template');return data;
+    }catch{throw Error('Unable to unlock the local template. Check the passphrase, or delete and enroll again with supervision.');}
+  }
+  $('enroll').onclick=async()=>{
+    if(state.busy)return;
+    if(hasFace()&&!confirm('Replace your existing local face enrollment?'))return;
+    const pass=$('face-passphrase').value;if(pass.length<8){faceMessage('Choose an enrollment passphrase of at least 8 characters.',true);return;}
+    state.busy=true;renderClock();
+    const key=faceKey();
+    try{const desc=await descriptor();const encoded=await encryptTemplate(desc,pass);
+      if(state.view!=='clock'||!state.stream||key!==faceKey()||!$('face-consent').checked)throw Error('Enrollment was cancelled.');
+      localStorage.setItem(key,encoded);faceMessage('Enrollment saved encrypted on this device. It is not a server-verified identity.');toast('Face enrollment saved.');
+    }catch(e){faceMessage(e.message,true);}
+    finally{$('face-passphrase').value='';state.busy=false;renderClock();}
+  };
+  async function verifyFace(){
+    const saved=localStorage.getItem(faceKey());if(!saved)throw Error('Enroll your face on this device first, or choose manual attendance.');
+    const passphrase=$('face-passphrase').value;
+    const reference=await decryptTemplate(saved,passphrase),sample=await descriptor();
+    const distance=Math.sqrt(sample.reduce((s,x,i)=>s+(x-reference[i])**2,0));
+    if(!Number.isFinite(distance)||distance>.5)throw Error('Local face comparison did not match. Retry or use manual attendance.');
+    faceMessage('Local face comparison matched. Attendance remains subject to administrator review.');
+  }
+  async function punch(action){
+    if(state.busy)return;
+    const method=$('punch-method').value;
+    if(action==='in'&&openShift()||action==='out'&&!openShift()){punchMessage('Refresh the time clock and try again.',true);return;}
+    state.busy=true;renderClock();$('punch-message').classList.add('hidden');
+    const identity=state.profile.id;
+    try{
+      if(method==='local_face')await verifyFace();
+      if(state.profile?.id!==identity||state.view!=='clock')throw Error('Punch cancelled.');
+      if(cloud){requireData(await state.client.rpc('record_punch',{p_action:action,p_method:method}));}
+      else{
+        const d=getDemo(),active=d.records.find(r=>r.user_id===identity&&!r.time_out);
+        if(action==='in'){if(active)throw Error('You already have an open shift.');d.records.unshift({id:crypto.randomUUID(),user_id:identity,time_in:new Date().toISOString(),time_out:null,status:'pending',hourly_rate:state.profile.hourly_rate,in_method:method});}
+        else{if(!active)throw Error('No open shift to close.');active.time_out=new Date().toISOString();active.out_method=method;}
+        saveDemo(d);
+      }
+      await loadData();render();punchMessage(action==='in'?'Time in recorded. Have a productive shift!':'Time out recorded. Your completed shift is pending review.');toast('Attendance saved.');
+    }catch(e){punchMessage(e.message,true);}
+    finally{$('face-passphrase').value='';state.busy=false;if(state.profile)renderClock();}
+  }
+  $('time-in').onclick=()=>punch('in');$('time-out').onclick=()=>punch('out');
+  window.addEventListener('pagehide',stopCamera);
+  init().catch(e=>{$('login').classList.remove('hidden');$('login-error').textContent=e.message;});
+})();
