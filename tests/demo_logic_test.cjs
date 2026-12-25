@@ -51,10 +51,13 @@ assert.equal(supervisionBlock(schema),supervisionBlock(supervision));
 assert.match(supervision,/where user_id=p_user_id and enrollment_id=p_enrollment_id and approved_at is null/);
 assert.match(supervision,/enrollment_id=p_enrollment_id and approved_at is not null/);
 assert.match(supervision,/auth\.uid\(\) is null or not private\.is_admin\(\)/);
-const activation=fs.readFileSync(path.join(__dirname,'../supabase/employee_activation_upgrade.sql'),'utf8');
-assert.match(activation,/r.approved_at is not null and r.consumed_at is null/);
-assert.match(activation,/revoke all on function public.request_employee_device.*from public,anon,authenticated/);
-assert.match(activation,/grant execute on function public.request_employee_device.*to service_role/);
+const activation=fs.readFileSync(path.join(__dirname,'../supabase/employee_activation_codes_upgrade.sql'),'utf8');
+assert.match(activation,/c.consumed_at is null and c.expires_at>clock_timestamp/);
+assert.match(activation,/revoke all on function public.issue_employee_activation.*from public,anon,authenticated/);
+assert.match(activation,/grant execute on function public.issue_employee_activation.*to service_role/);
+assert.match(activation,/revoke execute on function public.request_employee_device.*from service_role/);
+assert.doesNotMatch(html,/Device requests|Approve device|Waiting for administrator approval/);
+
 assert.doesNotMatch(html,/Supabase Auth user ID|Account UUID|id="setup-code"/);
 assert.doesNotMatch(source,/runLiveChallenge|Close both eyes and hold|Gently turn your nose/);
 assert.match(html,/id="nav-payroll" data-view="payroll" class="nav admin-only hidden"/);
@@ -393,7 +396,7 @@ async function cloudLoginContract(){
     {id:'cloud-admin',employee_code:'EMP-900',full_name:'Cloud Administrator',department:'Office',hourly_rate:100,active:true,role:'admin',shift_start:'08:30:00',shift_end:'17:30:00',break_minutes:60,email:'admin@example.test',password:'sample-admin-password'}
   ];
   let signedIn=null,onAuth=()=>{},verifiedToken=null;
-  const requests=new Map();
+  const activationCodes=new Map([['EMP-101','ABCD-EFGH-JKLM-NPQR']]);
   const cloudVault=new Map(),cloudDepartments=new Map();
   const result=data=>({data,error:null});
   const client={
@@ -414,23 +417,22 @@ async function cloudLoginContract(){
     },
     functions:{invoke:async(name,{body})=>{
       assert.equal(name,'timeworks-accounts');const fail=message=>({error:{message},data:null});
-      if(body.action==='request'){
+      if(body.action==='activate'){
         const p=accounts.find(a=>a.employee_code===body.employee_code&&a.role==='employee'&&a.active);
-        if(p)requests.set(body.request_id,{...body,account:p,approved:false,consumed:false,created_at:new Date().toISOString()});
-        return result({pending:true});
-      }
-      if(body.action==='check'){
-        const r=requests.get(body.request_id);
-        if(!r||r.secret!==undefined||r.device_secret!==body.device_secret||!r.approved||r.consumed)return result({pending:true});
-        r.consumed=true;verifiedToken={account:r.account,token:randomUUID()};return result({token_hash:verifiedToken.token});
+        if(!p||activationCodes.get(body.employee_code)!==body.activation_code)return fail('Invalid or expired activation code');
+        activationCodes.delete(body.employee_code);verifiedToken={account:p,token:randomUUID()};return result({token_hash:verifiedToken.token});
       }
       if(signedIn?.role!=='admin')return fail('Administrator required');
+      const activation={code:'2345-6789-ABCD-EFGH',expires_at:new Date(Date.now()+1800000).toISOString()};
       if(body.action==='create'){
         const p=body.employee;if(accounts.some(a=>a.employee_code===p.employee_code))return fail('Employee ID is already in use');
-        accounts.push({...p,id:randomUUID(),role:'employee'});return result({created:true});
+        accounts.push({...p,id:randomUUID(),role:'employee'});activationCodes.set(p.employee_code,activation.code);
+        return result({created:true,activation});
       }
-      if(body.action==='list')return result({requests:[...requests.values()].filter(r=>!r.approved).map(r=>({request_id:r.request_id,employee_code:r.account.employee_code,full_name:r.account.full_name,created_at:r.created_at}))});
-      if(body.action==='approve'){const r=requests.get(body.request_id);if(!r||r.approved)return fail('Already handled');r.approved=true;return result({approved:true});}
+      if(body.action==='issue'){
+        const p=accounts.find(a=>a.id===body.user_id&&a.role==='employee'&&a.active);
+        if(!p)return fail('Choose an active employee');activationCodes.set(p.employee_code,activation.code);return result({activation});
+      }
       return fail('Unknown operation');
     }},
     rpc:async(name,args={})=>{
@@ -497,13 +499,11 @@ async function cloudLoginContract(){
   assert.equal(el('app').classList.contains('hidden'),true);
   assert.match(el('login-title').textContent,/Activate/);
   assert.equal(el('login-form').classList.contains('hidden'),true);
-  const requestId=el('device-reference').textContent;
-  assert.ok(requests.has(requestId));
+  el('activation-code').value='wrong';
   await el('activation-form').listeners.submit({preventDefault(){}});
-  assert.equal(signedIn,null);assert.match(el('login-error').textContent,/Not approved/);
-  assert.match((await client.functions.invoke('timeworks-accounts',{body:{action:'approve',request_id:requestId}})).error.message,/Administrator required/);
-  // Approval is made on a separate admin session/device.
-  signedIn=accounts[1];assert.equal((await client.functions.invoke('timeworks-accounts',{body:{action:'approve',request_id:requestId}})).data.approved,true);signedIn=null;
+  assert.equal(signedIn,null);assert.match(el('login-error').textContent,/Invalid or expired/);
+  assert.match((await client.functions.invoke('timeworks-accounts',{body:{action:'issue',user_id:'cloud-staff'}})).error.message,/Administrator required/);
+  el('activation-code').value='ABCD-EFGH-JKLM-NPQR';
   await el('activation-form').listeners.submit({preventDefault(){}});
   assert.equal(el('app').classList.contains('hidden'),false);
   assert.equal(el('profile-name').textContent,'Cloud Employee');
@@ -519,7 +519,7 @@ async function cloudLoginContract(){
   assert.match((await client.rpc('approve_face_enrollment',{p_user_id:'cloud-staff',p_enrollment_id:cloudVault.get('cloud-staff').enrollment_id})).error.message,/Administrator required/);
   assert.ok(![...vaultRows.keys()].some(k=>k.includes('cloud-staff')));
   await el('signout').onclick();assert.equal(signedIn,null);
-  assert.equal((await client.functions.invoke('timeworks-accounts',{body:{action:'check',request_id:requestId,device_secret:requests.get(requestId).device_secret}})).data.pending,true);
+  assert.match((await client.functions.invoke('timeworks-accounts',{body:{action:'activate',employee_code:'EMP-101',activation_code:'ABCD-EFGH-JKLM-NPQR'}})).error.message,/Invalid or expired/);
   // A persisted but separately authenticated staff session can reopen only its own ID.
   signedIn=accounts[0];
   await employeeLogin('EMP-900');assert.equal(el('app').classList.contains('hidden'),true);assert.match(el('login-error').textContent,/does not match/);
@@ -546,10 +546,10 @@ async function cloudLoginContract(){
   f.employee_code.value='EMP-102';f.full_name.value='New Fixture';f.department.value='Office';f.hourly_rate.value='90';f.active.checked=true;
   await el('employee-form').onsubmit({preventDefault(){},target:el('employee-form')});
   assert.equal(accounts.find(a=>a.employee_code==='EMP-102')?.role,'employee');
-  const newId=randomUUID();await client.functions.invoke('timeworks-accounts',{body:{action:'request',employee_code:'EMP-102',request_id:newId,device_secret:'0'.repeat(64)}});
-  await el('device-requests').onclick();assert.match(el('device-request-list').innerHTML,/EMP-102/);
-  events.click({target:{closest:s=>s==='[data-device-approve]'?{dataset:{deviceApprove:newId},disabled:false}:null}});
-  await flush();await flush();await flush();assert.equal(requests.get(newId).approved,true);el('close-activation').onclick();
+  assert.equal(el('activation-dialog').open,true);assert.equal(el('activation-value').value,'2345-6789-ABCD-EFGH');
+  el('close-activation').onclick();assert.equal(el('activation-value').value,'');
+  events.click({target:{closest:s=>s==='[data-issue-activation]'?{dataset:{issueActivation:'cloud-staff'},disabled:false}:null}});
+  await flush();await flush();assert.equal(el('activation-dialog').open,true);assert.equal(activationCodes.get('EMP-101'),'2345-6789-ABCD-EFGH');el('close-activation').onclick();
   events.click({target:{closest:s=>s==='[data-edit]'?{dataset:{edit:'cloud-staff'}}:null}});
   el('employee-shift-preset').value='office';el('employee-shift-preset').onchange();
   await el('employee-form').onsubmit({preventDefault(){},target:el('employee-form')});
@@ -563,6 +563,6 @@ async function cloudLoginContract(){
   assert.equal(cloudVault.has('cloud-staff'),false);
   await el('signout').onclick();signedIn=accounts[0];await employeeLogin('EMP-101');
   assert.equal(el('enroll').classList.contains('hidden'),false);
-  console.log('PASS: cloud department and shift schedule RPC contract, locked cloud enrollment, cross-device account reuse, administrator-only approval and reset, mocked cloud login, administrator account creation, device approval, ID bound to authenticated employee, role isolation and separate admin credentials.');
+  console.log('PASS: cloud department and shift schedule RPC contract, locked cloud enrollment, cross-device account reuse, administrator-only approval and reset, mocked cloud login, administrator account creation, single-use activation code, ID bound to authenticated employee, role isolation and separate admin credentials.');
 }
 main().then(cloudLoginContract).catch(e=>{console.error(e);process.exitCode=1});
