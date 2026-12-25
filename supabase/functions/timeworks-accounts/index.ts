@@ -1,5 +1,5 @@
 // Server-side only. The privileged key is provided by the Supabase Edge runtime.
-// The public activation route authenticates a high-entropy device secret and administrator approval;
+// The public activation route authenticates a high-entropy single-use activation code;
 // administrative routes explicitly validate the user's JWT and role.
 import { createClient } from "npm:@supabase/supabase-js@2.49.1";
 const ORIGIN = "https://drgnmichaeldelosreyes-boop.github.io";
@@ -19,6 +19,9 @@ const digest = async (s:string) => hex(new Uint8Array(await crypto.subtle.digest
 const randomHex = (size:number) => hex(crypto.getRandomValues(new Uint8Array(size)));
 const normalizedCode = (s:unknown) => typeof s==="string"?s.trim().toUpperCase():"";
 const validUuid = (s:unknown):s is string => typeof s==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
+const alphabet="23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+const newActivationCode=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>alphabet[b&31]).join("");
+const invalidCode="Invalid or expired activation code. Ask your administrator for a new code.";
 const minutes = (s:string) => Number(s.slice(0,2))*60+Number(s.slice(3,5));
 const timeValid = (s:unknown):s is string => typeof s==="string"&&/^([01]\d|2[0-3]):[0-5]\d$/.test(s);
 
@@ -38,30 +41,22 @@ Deno.serve(async (req:Request)=>{
     const url=Deno.env.get("SUPABASE_URL"), serviceKey=Deno.env.get("SUPABASE_SERVICE_ROLE_KEY"), anonKey=Deno.env.get("SUPABASE_ANON_KEY");
     if(!url||!serviceKey||!anonKey)return fail("Account service is not configured.",503);
     const service=createClient(url,serviceKey,{auth:authOptions});
-    if(body.action==="request"||body.action==="check"){
-      const requestId=body.request_id;
-      const secret=typeof body.device_secret==="string"?body.device_secret.toLowerCase():"";
-      if(!validUuid(requestId)||! /^[a-f0-9]{64}$/.test(secret))return fail("Invalid device request.",400);
-      const hash=await digest(secret);
-      if(body.action==="request"){
-        const employee=normalizedCode(body.employee_code);
-        if(!employee||employee.length>30)return fail("Enter an Employee ID.");
-        const {error}=await service.rpc("request_employee_device",{p_employee_code:employee,p_request_id:requestId,p_secret_hash:hash});
-        if(error)return fail("Device activation is temporarily unavailable.",503);
-        return response({pending:true});
-      }
-      const {data:id,error}=await service.rpc("consume_employee_device",{p_request_id:requestId,p_secret_hash:hash});
+    if(body.action==="activate"){
+      const employee=normalizedCode(body.employee_code);
+      const code=typeof body.activation_code==="string"?body.activation_code.replace(/[\s-]/g,"").toUpperCase():"";
+      if(!employee||employee.length>30||! /^[2-9A-HJ-NP-Z]{16}$/.test(code))return fail(invalidCode,401);
+      const {data:id,error}=await service.rpc("consume_employee_activation",{p_employee_code:employee,p_code_hash:await digest(code)});
       if(error)return fail("Activation is temporarily unavailable.",503);
-      if(!id)return response({pending:true});
-      const {data:profile}=await service.from("profiles").select("id,role,active").eq("id",id).maybeSingle();
-      if(!profile?.active||profile.role!=="employee")return fail("Request a new activation.",409);
+      if(!id)return fail(invalidCode,401);
+      const {data:profile}=await service.from("profiles").select("id,role,active,employee_code").eq("id",id).maybeSingle();
+      if(!profile?.active||profile.role!=="employee"||normalizedCode(profile.employee_code)!==employee)return fail(invalidCode,401);
       const {data:authUser,error:authError}=await service.auth.admin.getUserById(id);
-      if(authError||!authUser.user?.email)return fail("Activation could not finish. Request a new activation.",409);
+      if(authError||!authUser.user?.email)return fail("Activation could not finish. Ask your administrator for a new code.",409);
       const {data:link,error:linkError}=await service.auth.admin.generateLink({type:"magiclink",email:authUser.user.email});
-      if(linkError||!link?.properties?.hashed_token||link.user?.id!==id)return fail("Activation could not finish. Request a new activation.",409);
+      if(linkError||!link?.properties?.hashed_token||link.user?.id!==id)return fail("Activation could not finish. Ask your administrator for a new code.",409);
       return response({token_hash:link.properties.hashed_token});
     }
-    if(!["create","list","approve"].includes(body.action))return fail("Unknown operation.");
+    if(!["create","issue"].includes(body.action))return fail("Unknown operation.");
     const token=req.headers.get("authorization")?.match(/^Bearer\s+(.+)$/i)?.[1];
     if(!token)return fail("Administrator sign-in required.",401);
     const {data:actor,error:authError}=await service.auth.getUser(token);
@@ -69,16 +64,17 @@ Deno.serve(async (req:Request)=>{
     const {data:admin,error:adminError}=await service.from("profiles").select("id,role,active").eq("id",actor.user.id).maybeSingle();
     if(adminError||admin?.role!=="admin"||!admin.active)return fail("Administrator required.",403);
 
-    if(body.action==="list"){
-      const {data,error}=await service.rpc("list_employee_device_requests",{p_admin_id:admin.id});
-      if(error)return fail("Unable to load device requests.",503);
-      return response({requests:data||[]});
+    async function issueCode(id:string){
+      const secret=newActivationCode();
+      const {data:expires,error}=await service.rpc("issue_employee_activation",{p_user_id:id,p_admin_id:admin.id,p_code_hash:await digest(secret)});
+      if(error||!expires)return null;
+      return {code:secret.match(/.{4}/g)!.join("-"),expires_at:expires};
     }
-    if(body.action==="approve"){
-      if(!validUuid(body.request_id))return fail("Invalid request.");
-      const {data,error}=await service.rpc("approve_employee_device",{p_admin_id:admin.id,p_request_id:body.request_id});
-      if(error||!data)return fail("Request expired or already handled. Refresh the list.",409);
-      return response({approved:true});
+    if(body.action==="issue"){
+      if(!validUuid(body.user_id))return fail("Invalid employee account.");
+      const activation=await issueCode(body.user_id);
+      if(!activation)return fail("Choose an active employee. Activation code could not be issued.",409);
+      return response({activation});
     }
     let id:string;
       const p=body.employee;
@@ -109,7 +105,8 @@ Deno.serve(async (req:Request)=>{
         if(!lookupError&&!existing)await service.auth.admin.deleteUser(id);
         if(!existing)return fail(profileError.code==="23505"?"Employee ID is already in use.":"Employee profile could not be saved.",409);
       }
-    return response({created:true});
+    const activation=p.active?await issueCode(id):null;
+    return response({created:true,activation,warning:p.active&&!activation?"Employee created. Generate an activation code from the employee list.":null});
   }catch{
     return fail("Account service is temporarily unavailable. Try again.",503);
   }
