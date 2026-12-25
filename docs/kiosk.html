@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en"><head>
+  <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light"><meta name="referrer" content="no-referrer">
+  <title>TimeWorks | Attendance kiosk</title>
+  <link rel="stylesheet" href="styles.css?v=20261225-kiosk">
+  <script defer src="config.js?v=20261225-cloud"></script>
+  <script defer src="kiosk.js?v=20261225-kiosk"></script>
+</head><body>
+<main class="kiosk-wrap">
+  <header class="kiosk-header"><div class="brand"><span class="brand-icon">T</span><div>TimeWorks<small>ATTENDANCE KIOSK</small></div></div><span id="kiosk-connection" class="pill neutral">Checking phone…</span></header>
+  <section class="kiosk-card panel">
+    <div class="kiosk-clock"><div class="big-clock" id="kiosk-clock">—</div><p id="kiosk-date" class="muted"></p><span class="pill neutral">Asia/Manila</span></div>
+    <div id="kiosk-loading"><p class="muted">Checking kiosk access…</p></div>
+    <section id="kiosk-setup" class="hidden">
+      <h1>Set up this phone</h1><p class="muted">A manager must register the company attendance phone once. This does not create an employee account.</p>
+      <form id="kiosk-setup-form" class="kiosk-form">
+        <label>Manager email<input id="kiosk-email" type="email" autocomplete="off" required placeholder="manager@company.com"></label>
+        <label>Password<input id="kiosk-password" type="password" autocomplete="current-password" required></label>
+        <button class="btn primary full" id="kiosk-register" type="submit">Register this phone</button>
+      </form>
+      <p class="fine">Registering a different browser replaces the previous kiosk. No manager login is stored on this phone.</p>
+      <a class="kiosk-secondary-link" href="index.html">Manager dashboard</a>
+    </section>
+    <section id="kiosk-entry" class="hidden">
+      <h1>Record attendance</h1><p class="muted">Enter your Employee ID to continue.</p>
+      <form id="kiosk-id-form" class="kiosk-form">
+        <label>Employee ID<input id="kiosk-employee-id" required maxlength="30" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="EMP-002"></label>
+        <button id="kiosk-continue" class="btn primary full" type="submit">Continue</button>
+      </form>
+    </section>
+    <section id="kiosk-punch" class="hidden">
+      <div class="panel-head"><div><h1 id="kiosk-name"></h1><p id="kiosk-person-code" class="muted"></p></div><span id="kiosk-shift-state" class="pill neutral"></span></div>
+      <div class="shift-summary kiosk-shift"><div><span>Assigned shift</span><b id="kiosk-assigned-shift">—</b></div><div><span>Time In</span><b id="kiosk-time-in">—</b></div><div><span>Time Out</span><b id="kiosk-time-out">—</b></div></div>
+      <div id="kiosk-camera-frame" class="camera-frame kiosk-camera"><video id="kiosk-video" autoplay playsinline muted></video><div class="camera-placeholder" id="kiosk-camera-placeholder"><div class="scan-frame"><span>◎</span></div><strong>Camera is off</strong><small>Enable your camera and center your face.</small></div></div>
+      <button id="kiosk-camera-toggle" class="btn outline full" type="button">Enable camera</button>
+      <div class="punch-actions"><button id="kiosk-in" class="btn success" disabled type="button">↘ Time In</button><button id="kiosk-out" class="btn primary" disabled type="button">↗ Time Out</button></div>
+      <p class="fine">Pressing Time In or Time Out captures one photo for manager review. The kiosk does not compare faces or check liveness. Only successful punches save a photo. Use your own Employee ID.</p>
+      <button id="kiosk-cancel" class="btn subtle full" type="button">Cancel / next employee</button>
+    </section>
+    <div id="kiosk-message" class="notice hidden" role="status" aria-live="polite"></div>
+  </section>
+  <footer class="kiosk-footer"><span>TimeWorks · Company attendance</span><a href="index.html">Manager login</a></footer>
+</main></body></html>

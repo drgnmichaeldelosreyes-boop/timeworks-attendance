@@ -196,3 +196,19 @@ dialog{max-height:calc(100vh - 24px);max-height:calc(100dvh - 24px);overflow:aut
 .department-apply-option{margin-top:12px}
 #shift-department-info{min-height:1.5em}
 @media(max-width:700px){.shift-settings-fields #shift-name-label{grid-column:1/-1}.shift-settings-fields #shift-preset-label{grid-column:1/-1}}
+
+/* Shared attendance phone: no manager navigation or private reports on the kiosk. */
+.kiosk-wrap{max-width:600px;margin:0 auto;min-height:100dvh;padding:22px 16px;display:flex;flex-direction:column;gap:16px}
+.kiosk-header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.kiosk-header .brand{padding:0}.kiosk-card{padding:24px!important}
+.kiosk-clock{text-align:center;border-bottom:1px solid var(--line);padding-bottom:20px;margin-bottom:22px}
+.kiosk-clock .big-clock{font-size:clamp(32px,8vw,48px);margin:0 0 3px}
+.kiosk-clock p{margin:0 0 10px}.kiosk-card h1{font-size:clamp(22px,5vw,29px);margin:0 0 8px;overflow-wrap:anywhere}
+.kiosk-form{display:grid;gap:14px;margin-top:20px}.kiosk-form input{min-height:48px;font-size:17px}
+.kiosk-card .btn{min-height:48px;font-size:14px}.kiosk-camera{aspect-ratio:1.15;max-height:350px;margin:16px 0 10px}
+.kiosk-camera video{object-fit:cover}.kiosk-shift{margin:12px 0}
+.kiosk-footer{margin-top:auto;display:flex;justify-content:space-between;align-items:center;gap:12px;font-size:12px;color:var(--muted)}
+.kiosk-footer a,.kiosk-secondary-link{color:var(--brand);text-decoration:none;font-weight:700}
+.kiosk-link{text-decoration:none;display:inline-flex;align-items:center;justify-content:center}
+#kiosk-settings-panel{margin-bottom:18px}#kiosk-settings-panel .panel-head{flex-wrap:wrap}
+@media(max-width:450px){.kiosk-wrap{padding:16px 12px}.kiosk-card{padding:18px!important}.kiosk-camera{max-height:290px}.kiosk-footer{flex-wrap:wrap}}

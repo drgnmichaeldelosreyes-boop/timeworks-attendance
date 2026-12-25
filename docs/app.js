@@ -21,7 +21,7 @@
   const photoURL=s=>photoIsValid(s)?'data:image/jpeg;base64,'+s:'';
   const photoIsFresh=p=>Number.isFinite(Date.parse(p.captured_at))&&Date.parse(p.captured_at)>=Date.now()-PHOTO_TTL_MS;
 
-  const state = {profile:null,people:[],records:[],departments:[],departmentError:false,view:'dashboard',entry:null,loginMode:'employee',pendingCode:'',loginBusy:false,faceEnrolled:false,facePending:false,faceLegacy:false,faceStoreError:false,enrollmentId:null,enrollmentList:[],enrollmentListError:false,client:null,stream:null,models:null,busy:false,photos:[],photoError:false};
+  const state = {profile:null,people:[],records:[],departments:[],departmentError:false,view:'dashboard',entry:null,loginMode:'employee',kioskStatus:null,loginBusy:false,faceEnrolled:false,facePending:false,faceLegacy:false,faceStoreError:false,enrollmentId:null,enrollmentList:[],enrollmentListError:false,client:null,stream:null,models:null,busy:false,photos:[],photoError:false};
   // Schedules are wall-clock Philippine times, not UTC instants.
   const NEW_DEPARTMENT='__new_department__';
   const PROFILE_FIELDS='id,employee_code,full_name,department,role,active,created_at,updated_at,shift_start,shift_end,break_minutes';
@@ -123,7 +123,7 @@
     return out;
   }
   async function loadData(){
-    state.photos=[];state.photoError=false;state.departments=[];state.departmentError=false;
+    state.photos=[];state.photoError=false;state.departments=[];state.departmentError=false;state.kioskStatus=null;
     if(!cloud){
       const d=getDemo(),id=state.entry?.id;
       state.profile=d.people.find(p=>p.id===id&&p.active&&p.role===state.entry?.role);
@@ -138,10 +138,11 @@
       if(!user)throw Error('Please sign in.');
       state.profile=requireData(await state.client.from('profiles').select(PROFILE_FIELDS).eq('id',user.id).maybeSingle());
       if(state.profile)state.profile=withoutRate(state.profile);
-      if(!state.profile||!state.profile.active||state.profile.id!==state.entry?.id||state.profile.role!==state.entry?.role)throw Error('Your account is inactive or the session has changed. Sign in again.');
+      if(!state.profile||!state.profile.active||state.profile.id!==state.entry?.id||state.profile.role!=='admin'||state.profile.role!==state.entry?.role)throw Error('Your account is inactive or the session has changed. Sign in again.');
       [state.people,state.records]=await Promise.all([allRows('profiles','employee_code'),allRows('attendance','time_in')]);
       if(isAdmin()){
         const identity=state.profile.id,ids=presentRecords().map(r=>r.id),photos=[];
+        try{state.kioskStatus=requireData(await state.client.rpc('attendance_kiosk_status'));}catch{state.kioskStatus=null;}
         try{const departments=requireData(await state.client.rpc('list_department_settings'));if(isAdmin()&&state.profile.id===identity)state.departments=departments||[];}catch{if(isAdmin()&&state.profile.id===identity)state.departmentError=true;}
         try{
           // Only today's attendance evidence is fetched. Chunk requests to avoid long URLs.
@@ -178,7 +179,7 @@
     const day=dateKey(),rows=presentRecords(),people=new Set(rows.map(r=>r.user_id)).size;
     $('present-date').textContent=dateLabel(day+'T12:00:00+08:00')+' · Philippine time';
     $('present-count').textContent=people+' employee'+(people===1?'':'s')+' · '+rows.length+' shift'+(rows.length===1?'':'s');
-    $('present-photo-note').textContent=state.photoError?'Photo storage is not configured or could not be loaded. Attendance times remain visible.':'Photos are saved after successful local face matches. Legacy shifts and expired photos may have no image.';
+    $('present-photo-note').textContent=state.photoError?'Photo storage is not configured or could not be loaded. Attendance times remain visible.':'Photos are saved with attendance punches. Legacy shifts and expired photos may have no image.';
     $('present-table').innerHTML=rows.length?table(['Employee','Time In','Time Out','Attendance status'],rows.map(r=>[
       '<div class="present-person">'+personCell(person(r.user_id))+'<span class="muted">'+esc(person(r.user_id).department)+'</span></div>',
       attendancePhoto(r,'in',day),attendancePhoto(r,'out',day),
@@ -222,11 +223,12 @@
     renderPresentToday();
     $('recent-table').innerHTML=attendanceTable(state.records.slice(0,5),false);
   }
+  const methodLabel=m=>m==='kiosk_photo'?'Kiosk snapshot':m==='local_face'?'Local face':'Legacy manual';
   function attendanceTable(records,review){
     const headers=['Employee','Date','Time in','Time out','Hours','Status','Method'];
     if(review&&isAdmin())headers.push('Review');
     return table(headers,records.map(r=>{
-      const row=[personCell(person(r.user_id)),esc(dateLabel(r.time_in)),esc(time(r.time_in)),esc(time(r.time_out)),r.time_out?hours(dur(r)):'—',statusPill(r),esc((r.in_method==='local_face'?'Local face':'Legacy manual')+(r.out_method&&r.out_method!==r.in_method?' / '+(r.out_method==='local_face'?'Local face':'Legacy manual'):''))];
+      const row=[personCell(person(r.user_id)),esc(dateLabel(r.time_in)),esc(time(r.time_in)),esc(time(r.time_out)),r.time_out?hours(dur(r)):'—',statusPill(r),esc(methodLabel(r.in_method)+(r.out_method&&r.out_method!==r.in_method?' / '+methodLabel(r.out_method):''))];
       if(review&&isAdmin())row.push(r.time_out&&r.status==='pending'?'<div class="actions"><button class="btn small outline" data-review="approved" data-id="'+esc(r.id)+'">Approve</button><button class="btn small subtle" data-review="rejected" data-id="'+esc(r.id)+'">Reject</button></div>':'—');
       return row;
     }));
@@ -243,12 +245,12 @@
     if(!isAdmin()){$('employees-table').innerHTML='';return;}
     const q=$('employee-search').value.trim().toLowerCase();
     const rows=state.people.filter(p=>(p.full_name+' '+p.employee_code+' '+p.department).toLowerCase().includes(q)).sort((a,b)=>a.employee_code.localeCompare(b.employee_code));
-    $('employees-table').innerHTML=table(['Employee','Department','Role','Work schedule','Hourly rate','Status','Face enrollment','Action'],rows.map(p=>{
+    $('employees-table').innerHTML=table(['Employee','Department','Role','Work schedule','Hourly rate','Status',cloud?'Legacy face enrollment':'Face enrollment','Action'],rows.map(p=>{
       const enrollment=state.enrollmentList.find(x=>x.user_id===p.id);
       const face=state.enrollmentListError?'<span class="pill neutral">Unavailable</span>':enrollment?(enrollment.approved?'<span class="pill approved">Enrolled</span>':'<span class="pill pending">Awaiting approval</span>'):'<span class="pill neutral">Not enrolled</span>';
-      const approve=enrollment&&!enrollment.approved&&p.active?'<button class="btn primary small" data-approve-face="'+esc(p.id)+'" data-enrollment-id="'+esc(enrollment.enrollment_id)+'">Approve face</button>':'';
+      const approve=!cloud&&enrollment&&!enrollment.approved&&p.active?'<button class="btn primary small" data-approve-face="'+esc(p.id)+'" data-enrollment-id="'+esc(enrollment.enrollment_id)+'">Approve face</button>':'';
       const reset=enrollment?'<button class="btn outline small" data-reset-face="'+esc(p.id)+'" data-enrollment-id="'+esc(enrollment.enrollment_id)+'">Reset face</button>':'';
-      return [personCell(p),esc(p.department),esc(p.role==='admin'?'Administrator':'Employee'),esc(scheduleLabel(scheduleOf(p))),money(Number(p.hourly_rate)),p.active?'<span class="pill approved">Active</span>':'<span class="pill rejected">Inactive</span>',face,'<div class="actions"><button class="btn outline small" data-edit="'+esc(p.id)+'">Edit</button>'+approve+reset+(cloud&&p.role==='employee'&&p.active?'<button class="btn outline small" data-issue-activation="'+esc(p.id)+'">Activation code</button>':'')+'</div>'];
+      return [personCell(p),esc(p.department),esc(p.role==='admin'?'Manager':'Employee'),esc(scheduleLabel(scheduleOf(p))),money(Number(p.hourly_rate)),p.active?'<span class="pill approved">Active</span>':'<span class="pill rejected">Inactive</span>',face,'<div class="actions"><button class="btn outline small" data-edit="'+esc(p.id)+'">Edit</button>'+approve+reset+'</div>'];
     }));
   }
   function payrollRows(){
@@ -310,13 +312,18 @@
     $('signout-label').textContent='Sign out';
     document.querySelectorAll('.admin-only').forEach(x=>x.classList.toggle('hidden',!isAdmin()));
     $('nav-payroll').classList.toggle('hidden',!isAdmin());$('currency-setting').classList.toggle('hidden',!isAdmin());
-    $('view-payroll').inert=!isAdmin();$('employee-dialog').inert=!isAdmin();$('activation-dialog').inert=!isAdmin();
+    $('view-payroll').inert=!isAdmin();$('employee-dialog').inert=!isAdmin();
+    $('kiosk-settings-panel').classList.toggle('hidden',!cloud||!isAdmin());
+    $('nav-clock').classList.toggle('hidden',cloud);
+    $('kiosk-status').textContent=state.kioskStatus?(state.kioskStatus.active?'Registered · '+dateLabel(state.kioskStatus.registered_at)+' '+time(state.kioskStatus.registered_at):'No phone registered'):'Status unavailable';
+    $('revoke-kiosk').disabled=!state.kioskStatus?.active;
     $('settings-connection').innerHTML='<div class="setting-line"><span>Mode</span><strong>'+ (cloud?'Supabase cloud':'Local demo')+'</strong></div><div class="setting-line"><span>Account</span><strong>'+esc(state.profile.employee_code)+'</strong></div>';
     renderDashboard(); renderClock(); renderRecords(); if(isAdmin()){renderEmployees();renderShiftSettings();}else {$('employees-table').innerHTML='';$('shift-department').innerHTML='';$('department-suggestions').innerHTML='';$('shift-settings-panel').classList.add('hidden');}renderPayroll();
   }
   function navigate(view){
     if(!state.entry||!state.profile)return;
     if(['employees','payroll'].includes(view)&&!isAdmin())view='dashboard';
+    if(cloud&&view==='clock')view='settings';
     if(view!=='dashboard')closeSnapshot();
     if(view!=='clock')stopCamera();
     state.view=view;
@@ -344,38 +351,38 @@
   const normalizeCode=value=>String(value??'').trim().toUpperCase();
   const demoAdminEmail='admin@timeworks.test',demoAdminPass='TimeWorksDemo!';
   function setLoginMode(mode){
-    state.loginMode=mode;
-    const employee=mode==='employee',admin=mode==='admin',setup=mode==='setup';
-    $('employee-login-form').classList.toggle('hidden',!employee);
+    state.loginMode=cloud?'admin':mode;
+    const admin=state.loginMode==='admin';
+    $('employee-login-form').classList.toggle('hidden',admin);
     $('login-form').classList.toggle('hidden',!admin);
-    $('activation-form').classList.toggle('hidden',!setup);
     $('employee-access').className='btn '+(admin?'outline':'primary');
+    $('employee-access').textContent=cloud?'Attendance kiosk':'Employee';
     $('admin-access').className='btn '+(admin?'primary':'outline');
+    $('admin-access').textContent=cloud?'Manager':'Administrator';
     $('employee-access').setAttribute('aria-pressed',String(!admin));
     $('admin-access').setAttribute('aria-pressed',String(admin));
-    $('login-title').textContent=employee?'Employee access':admin?'Administrator login':'Activate your private device';
-    $('login-intro').textContent=employee?'Enter your Employee ID to open your personal dashboard.':admin?'Sign in with your administrator account.':'Enter the one-time activation code provided for '+state.pendingCode+'. Once activated, use your Employee ID while this private device remains signed in.';
+    $('login-title').textContent=admin?'Manager login':'Employee access';
+    $('login-intro').textContent=admin?'Sign in with your manager account.':'Enter your Employee ID to open the demo dashboard.';
     $('demo-login-note').classList.toggle('hidden',cloud);
     $('demo-login-note').textContent=cloud?'':admin?'Demo administrator: admin@timeworks.test / TimeWorksDemo! (test data only).':'Try Employee ID EMP-002 or EMP-003. This browser-only demo is not real authentication.';
     $('forget-session').classList.toggle('hidden',!cloud);
-    $('login-error').textContent='';
-    $('auth-password').value='';$('activation-code').value='';
+    $('login-error').textContent='';$('auth-password').value='';
   }
   function clearEntry(){
-    setMenu(false);closeSnapshot();stopCamera();closeActivation();
+    setMenu(false);closeSnapshot();stopCamera();
     if($('employee-dialog').open)$('employee-dialog').close();$('employee-form').reset();$('employee-error').textContent='';
-    state.entry=null;state.profile=null;state.people=[];state.records=[];state.photos=[];state.departments=[];state.departmentError=false;state.faceEnrolled=false;state.facePending=false;state.faceLegacy=false;state.faceStoreError=false;state.enrollmentId=null;state.enrollmentList=[];state.enrollmentListError=false;
+    state.entry=null;state.profile=null;state.kioskStatus=null;state.people=[];state.records=[];state.photos=[];state.departments=[];state.departmentError=false;state.faceEnrolled=false;state.facePending=false;state.faceLegacy=false;state.faceStoreError=false;state.enrollmentId=null;state.enrollmentList=[];state.enrollmentListError=false;
     $('face-consent').checked=false;$('face-message').textContent='Enroll with your administrator present and wait for approval.';hideChallenge();
     ['present-table','present-count','present-photo-note','recent-table','records-table','employees-table','payroll-table','metrics','payroll-metrics','settings-connection','dash-shift','current-shift','welcome','profile-name','profile-role','profile-avatar','punch-message'].forEach(id=>{$(id).innerHTML='';});
     $('app').classList.add('hidden');$('login').classList.remove('hidden');
-    $('employee-id').value='';$('auth-email').value='';$('auth-password').value='';state.pendingCode='';
+    $('employee-id').value='';$('auth-email').value='';$('auth-password').value='';
     setLoginMode('employee');
   }
   async function cloudProfile(){
     const user=requireData(await state.client.auth.getUser()).user;
     if(!user)throw Error('Sign in to this device first.');
     const profile=requireData(await state.client.from('profiles').select(PROFILE_FIELDS).eq('id',user.id).maybeSingle());
-    if(!profile||!profile.active)throw Error('Your account has not been activated. Contact your administrator.');
+    if(!profile||!profile.active||profile.role!=='admin')throw Error('An active manager account is required.');
     return profile;
   }
   function checkEmployee(profile,code){
@@ -399,15 +406,17 @@
       try{
         validateConfiguration();
         await script('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.1/dist/umd/supabase.js');
-        state.client=window.supabase.createClient(config.SUPABASE_URL,config.SUPABASE_PUBLIC_KEY,{auth:{persistSession:true,autoRefreshToken:true}});
+        // Manager credentials never remain on a shared phone after a reload.
+        try{localStorage.removeItem('sb-'+new URL(config.SUPABASE_URL).hostname.split('.')[0]+'-auth-token');}catch{}
+        state.client=window.supabase.createClient(config.SUPABASE_URL,config.SUPABASE_PUBLIC_KEY,{auth:{persistSession:false,autoRefreshToken:true,detectSessionInUrl:false}});
         state.client.auth.onAuthStateChange((event,session)=>{
           if(event==='SIGNED_OUT'||(state.entry&&session?.user?.id&&session.user.id!==state.entry.id))clearEntry();
         });
       }catch(e){$('login-error').textContent=e.message;}
     }
   }
-  $('employee-access').onclick=()=>{if(!state.loginBusy){state.pendingCode='';setLoginMode('employee');}};
-  $('admin-access').onclick=()=>{if(!state.loginBusy){state.pendingCode='';setLoginMode('admin');}};
+  $('employee-access').onclick=()=>{if(!state.loginBusy){if(cloud)window.location.href='kiosk.html';else setLoginMode('employee');}};
+  $('admin-access').onclick=()=>{if(!state.loginBusy)setLoginMode('admin');};
   $('employee-login-form').addEventListener('submit',async e=>{
     e.preventDefault();if(state.loginBusy)return;
     $('login-error').textContent='';
@@ -419,41 +428,10 @@
         const profile=getDemo().people.find(p=>p.active&&p.role==='employee'&&normalizeCode(p.employee_code)===code);
         await showApp(checkEmployee(profile,code));
       }else{
-        if(!state.client)throw Error('Cloud client is unavailable. Reload and check your configuration.');
-        const session=requireData(await state.client.auth.getSession()).session;
-        if(!session){state.pendingCode=code;setLoginMode('setup');return;}
-        // The ID selects the already-authenticated account; it is never an authentication secret.
-        await showApp(checkEmployee(await cloudProfile(),code));
+        window.location.href='kiosk.html';
       }
     }catch(err){$('login-error').textContent=err.message;}
     finally{state.loginBusy=false;$('employee-login-submit').disabled=false;}
-  });
-  async function accountOperation(body){
-    if(!state.client)throw Error('Cloud account service unavailable.');
-    const result=await state.client.functions.invoke('timeworks-accounts',{body});
-    if(result.error){
-      let feedback;try{feedback=await result.error.context?.json();}catch{}
-      throw Error(feedback?.error||result.error.message||'Cloud account service unavailable.');
-    }
-    if(result.data?.error)throw Error(result.data.error);
-    return result.data;
-  }
-  $('back-to-id').onclick=()=>{if(!state.loginBusy){state.pendingCode='';setLoginMode('employee');}};
-  $('activation-form').addEventListener('submit',async e=>{
-    e.preventDefault();if(!cloud||state.loginBusy||state.loginMode!=='setup')return;
-    const code=state.pendingCode,activationCode=$('activation-code').value.trim();
-    $('login-error').textContent='';state.loginBusy=true;$('activation-submit').disabled=true;
-    let signedIn=false;
-    try{
-      if(!code||!activationCode)throw Error('Enter the one-time activation code.');
-      const data=await accountOperation({action:'activate',employee_code:code,activation_code:activationCode});
-      if(!data?.token_hash)throw Error('Activation could not finish. Ask your administrator for a new code.');
-      requireData(await state.client.auth.verifyOtp({token_hash:data.token_hash,type:'email'}));signedIn=true;
-      await showApp(checkEmployee(await cloudProfile(),code));
-    }catch(err){
-      if(signedIn){try{await state.client.auth.signOut({scope:'local'});}catch{}clearEntry();}
-      $('login-error').textContent=err.message;
-    }finally{$('activation-code').value='';state.loginBusy=false;$('activation-submit').disabled=false;}
   });
   $('login-form').addEventListener('submit',async e=>{
     e.preventDefault();if(state.loginBusy||state.loginMode!=='admin')return;
@@ -514,7 +492,6 @@
     const approve=e.target.closest('[data-approve-face]');if(approve&&isAdmin())approveEnrollment(approve.dataset.approveFace,approve.dataset.enrollmentId,approve);
     const reset=e.target.closest('[data-reset-face]');if(reset&&isAdmin())resetEnrollment(reset.dataset.resetFace,reset.dataset.enrollmentId,reset);
     const edit=e.target.closest('[data-edit]');if(edit&&isAdmin())employeeDialog(edit.dataset.edit);
-    const issue=e.target.closest('[data-issue-activation]');if(issue&&isAdmin())issueActivation(issue.dataset.issueActivation,issue);
     const review=e.target.closest('[data-review]');if(review&&isAdmin())reviewShift(review.dataset.id,review.dataset.review,review);
   });
   ['record-search','record-from','record-to','record-status'].forEach(id=>$(id).addEventListener('input',renderRecords));
@@ -722,58 +699,34 @@
   }
   $('employee-form').onsubmit=async e=>{
     e.preventDefault();if(!isAdmin())return;const f=e.target.elements,existing=f.existing_id.value;
-    const row={id:existing||(cloud?null:crypto.randomUUID()),employee_code:f.employee_code.value.trim(),full_name:f.full_name.value.trim(),department:f.department.value.trim(),hourly_rate:Number(f.hourly_rate.value),active:f.active.checked};
+    const row={id:existing||crypto.randomUUID(),employee_code:f.employee_code.value.trim(),full_name:f.full_name.value.trim(),department:f.department.value.trim(),hourly_rate:Number(f.hourly_rate.value),active:f.active.checked};
     if(!row.employee_code||!row.full_name||!row.department){$('employee-error').textContent='Please fill all required fields.';return;}
     const schedule=readScheduleInputs('employee-shift');
     if(!schedule){$('employee-error').textContent=scheduleError;return;}
     Object.assign(row,schedule);
     const btn=e.target.querySelector('[type="submit"]');btn.disabled=true;
-    const sessionId=state.profile.id;let activation=null,warning=null;
+    const sessionId=state.profile.id;
     try{
       if(cloud){
         if(existing)requireData(await state.client.rpc('update_employee_with_schedule',{p_id:row.id,p_code:row.employee_code,p_name:row.full_name,p_department:row.department,p_rate:row.hourly_rate,p_active:row.active,p_start:row.shift_start,p_end:row.shift_end,p_break:row.break_minutes}));
-        else {const data=await accountOperation({action:'create',employee:row});if(!data?.created)throw Error('Employee account was not created.');activation=data.activation;warning=data.warning;}
+        else requireData(await state.client.rpc('create_employee_with_schedule',{p_id:row.id,p_code:row.employee_code,p_name:row.full_name,p_department:row.department,p_rate:row.hourly_rate,p_active:row.active,p_start:row.shift_start,p_end:row.shift_end,p_break:row.break_minutes}));
       }else{
         const d=getDemo();if(d.people.some(p=>p.id!==row.id&&p.employee_code.toUpperCase()===row.employee_code.toUpperCase()))throw Error('Employee code must be unique.');
         const p=d.people.find(x=>x.id===row.id);if(p)Object.assign(p,row);else d.people.push({...row,role:'employee'});saveDemo(d);
       }
       if(state.profile?.id!==sessionId||!isAdmin())return;
-      $('employee-dialog').close();await loadData();render();toast(warning||'Employee saved.');
-      if(activation)showActivation(row,activation);
+      $('employee-dialog').close();await loadData();render();toast('Employee saved.');
     }catch(err){$('employee-error').textContent=err.message;}
     finally{btn.disabled=false;}
   };
 
-  function closeActivation(){
-    $('activation-value').value='';$('activation-employee').textContent='';$('activation-expiry').textContent='';
-    if($('activation-dialog').open)$('activation-dialog').close();
-  }
-  function showActivation(employee,activation){
-    if(!isAdmin()||!activation?.code||!activation.expires_at)return;
-    $('activation-employee').textContent=employee.full_name+' · '+employee.employee_code;
-    $('activation-value').value=activation.code;
-    $('activation-expiry').textContent='Expires '+dateLabel(activation.expires_at)+' at '+time(activation.expires_at)+' (Manila time).';
-    $('activation-dialog').showModal();
-  }
-  $('close-activation').onclick=closeActivation;
-  $('activation-dialog').addEventListener('close',()=>{$('activation-value').value='';$('activation-employee').textContent='';$('activation-expiry').textContent='';});
-  $('copy-activation').onclick=async()=>{
-    if(!isAdmin()||!$('activation-value').value)return;
-    try{await navigator.clipboard.writeText($('activation-value').value);toast('Activation code copied.');}
-    catch{$('activation-value').focus();$('activation-value').select();toast('Select and copy the code.');}
+  $('revoke-kiosk').onclick=async()=>{
+    if(!cloud||!isAdmin()||!state.kioskStatus?.active)return;
+    if(!confirm('Revoke the shared attendance phone? A manager must register it again before employees can punch.'))return;
+    $('revoke-kiosk').disabled=true;
+    try{requireData(await state.client.rpc('revoke_attendance_kiosk'));await loadData();render();toast('Attendance kiosk revoked.');}
+    catch(err){toast(err.message);$('revoke-kiosk').disabled=false;}
   };
-  async function issueActivation(id,btn){
-    const employee=state.people.find(p=>p.id===id&&p.role==='employee'&&p.active);
-    if(!cloud||!isAdmin()||!employee||btn.disabled)return;
-    if(!confirm('Generate a new activation code for '+employee.full_name+'? This replaces any unused code. Share it only with this employee.'))return;
-    const admin=state.profile.id;btn.disabled=true;
-    try{
-      const data=await accountOperation({action:'issue',user_id:id});
-      if(state.profile?.id!==admin||!isAdmin())return;
-      if(!data?.activation)throw Error('Could not generate an activation code.');
-      showActivation(employee,data.activation);
-    }catch(err){toast(err.message);}finally{btn.disabled=false;}
-  }
 
   // Required browser-side matching. Cloud templates are obtained only by the authenticated owner.
   const accountKey=()=> (cloud?config.SUPABASE_URL:'demo')+':'+state.profile?.id;
@@ -826,6 +779,7 @@
   async function refreshEnrollment(){
     state.faceEnrolled=false;state.facePending=false;state.faceLegacy=false;state.faceStoreError=false;state.enrollmentId=null;
     if(!state.profile)return;
+    if(cloud){await refreshEnrollmentList();return;}
     const key=faceKey(),identity=state.profile.id;
     try{
       if(cloud){
@@ -958,7 +912,7 @@
     }catch{throw Error('Local enrollment cannot be opened. Enroll again with supervision.');}
   }
   $('enroll').onclick=async()=>{
-    if(state.busy||!state.profile||state.view!=='clock')return;
+    if(cloud||state.busy||!state.profile||state.view!=='clock')return;
     if(hasFace()){faceMessage('Face already enrolled. Contact your administrator for a reset.',true);return;}
     if(cloud&&state.faceStoreError){faceMessage('Cloud enrollment is unavailable. Ask your administrator to install the database upgrade.',true);return;}
     state.busy=true;renderClock();
@@ -1007,7 +961,7 @@
     faceMessage('Face matched. Saving attendance snapshot.');return {photo,enrollmentId};
   }
   async function punch(action){
-    if(state.busy)return;
+    if(cloud||state.busy)return;
     if(!state.profile?.active||state.view!=='clock'){punchMessage('Open your active account time clock first.',true);return;}
     const method='local_face';
     if(action==='in'&&openShift()||action==='out'&&!openShift()){punchMessage('Refresh the time clock and try again.',true);return;}
