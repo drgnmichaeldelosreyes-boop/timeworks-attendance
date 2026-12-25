@@ -13,20 +13,10 @@ try:
         page = browser.new_page(viewport={'width':1440,'height':900},accept_downloads=True)
         errors=[]
         # Synthetic descriptors and Chromium's fake camera are test-only fixtures.
-        page.add_init_script("""function fixtureLandmarks(){
-          const prompt=document.getElementById('live-challenge')?.textContent||'';
-          const h=prompt.includes('Close both eyes')?.8:3.6,yaw=prompt.includes('left side')?.27:prompt.includes('right side')?-.27:0;
-          const positions=Array.from({length:68},()=>({x:0,y:0}));
-          for(const [i,x] of [[36,92],[42,152]])[
-            [x,65],[x+6,65-h],[x+18,65-h],[x+24,65],[x+18,65+h],[x+6,65+h]
-          ].forEach(([x,y],j)=>positions[i+j]={x,y});
-          positions[30]={x:134+yaw*60,y:90};
-          return {positions};
-        }
-        window.faceapi={
+        page.add_init_script("""window.faceapi={
           nets:Object.fromEntries(['tinyFaceDetector','faceLandmark68Net','faceRecognitionNet'].map(k=>[k,{loadFromUri:async()=>{}}])),
           TinyFaceDetectorOptions:function(){},
-          detectAllFaces:()=>({withFaceLandmarks:()=>({withFaceDescriptors:async()=>[{detection:{box:{x:80,y:60,width:120,height:120}},descriptor:Array(128).fill(0.01),landmarks:fixtureLandmarks()}]})})
+          detectAllFaces:()=>({withFaceLandmarks:()=>({withFaceDescriptors:async()=>[{detection:{box:{x:80,y:60,width:120,height:120}},descriptor:Array(128).fill(0.01)}]})})
         };""")
         def login_admin():
             page.locator('#admin-access').click()
