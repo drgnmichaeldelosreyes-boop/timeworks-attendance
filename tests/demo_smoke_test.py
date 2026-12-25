@@ -9,9 +9,25 @@ server = http.server.ThreadingHTTPServer(('127.0.0.1',0),handler)
 threading.Thread(target=server.serve_forever,daemon=True).start()
 try:
     with sync_playwright() as p:
-        browser = p.chromium.launch(**({'executable_path': os.environ['CHROMIUM_EXECUTABLE']} if os.environ.get('CHROMIUM_EXECUTABLE') else {}),headless=True,args=['--no-sandbox'])
+        browser = p.chromium.launch(**({'executable_path': os.environ['CHROMIUM_EXECUTABLE']} if os.environ.get('CHROMIUM_EXECUTABLE') else {}),headless=True,args=['--no-sandbox','--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream'])
         page = browser.new_page(viewport={'width':1440,'height':900},accept_downloads=True)
         errors=[]
+        # Synthetic descriptors and Chromium's fake camera are test-only fixtures.
+        page.add_init_script("""window.faceapi={
+          nets:Object.fromEntries(['tinyFaceDetector','faceLandmark68Net','faceRecognitionNet'].map(k=>[k,{loadFromUri:async()=>{}}])),
+          TinyFaceDetectorOptions:function(){},
+          detectAllFaces:()=>({withFaceLandmarks:()=>({withFaceDescriptors:async()=>[{detection:{box:{width:120}},descriptor:Array(128).fill(0.01)}]})})
+        };""")
+        def unlock_face():
+            page.locator('#face-passphrase').fill('test-password')
+        def enroll_face():
+            page.locator('#face-consent').check()
+            page.locator('#camera-toggle').click()
+            expect(page.locator('#camera-toggle')).to_have_text('Disable camera')
+            unlock_face()
+            page.locator('#enroll').click()
+            expect(page.locator('#face-status')).to_have_text('Enrolled on this device')
+            unlock_face()
         page.on('pageerror',lambda e:errors.append(str(e)))
         page.on('dialog',lambda dialog:dialog.accept())
         page.goto('http://127.0.0.1:'+str(server.server_port))
@@ -19,10 +35,14 @@ try:
         expect(page.locator('#metrics .metric')).to_have_count(4)
         page.screenshot(path='/tmp/timeworks-desktop.png',full_page=True)
         page.locator('[data-view=clock]').click()
+        expect(page.locator('#time-in')).to_be_disabled()
+        enroll_face()
         expect(page.locator('#time-in')).to_be_enabled()
         page.locator('#time-in').click()
         expect(page.locator('#punch-message')).to_contain_text('Time in recorded')
         expect(page.locator('#time-in')).to_be_disabled()
+        expect(page.locator('#time-out')).to_be_disabled()
+        unlock_face()
         expect(page.locator('#time-out')).to_be_enabled()
         page.locator('#time-out').click()
         expect(page.locator('#punch-message')).to_contain_text('Time out recorded')
@@ -61,6 +81,7 @@ try:
         expect(page.locator('#records-table [data-review]')).to_have_count(0)
         page.locator('[data-view=clock]').click()
         expect(page.locator('#time-in')).to_be_disabled()
+        enroll_face()
         page.locator('#time-out').click()
         expect(page.locator('#punch-message')).to_contain_text('Time out recorded')
         page.reload()
@@ -87,7 +108,7 @@ try:
                 if width<=700 and view in ['records','employees','payroll']:
                     expect(page.locator('#view-'+view+' .table-wrap tbody tr').first).to_have_css('display','grid')
                 if view=='clock' and compact:
-                    assert page.locator('.punch-panel').bounding_box()['y']<page.locator('.camera-panel').bounding_box()['y']
+                    assert page.locator('.camera-panel').bounding_box()['y']<page.locator('.punch-panel').bounding_box()['y']
                 if view=='payroll':
                     with page.expect_download() as dtr_download:
                         page.locator('#export-dtr').click()

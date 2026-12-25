@@ -7,7 +7,7 @@ A vanilla HTML/CSS/JavaScript attendance web app, designed to publish on GitHub 
 - Responsive dashboard, employee directory, personal time clock, attendance history, CSV exports and payroll estimates.
 - Demo mode: fictional employee records, add/edit staff, switch administrator/employee views, punch in/out, review shifts, export estimates. Local browser storage; never use demo mode for real employees.
 - Cloud mode: email/password Supabase Authentication, PostgreSQL tables, row-level security, database-enforced role checks, server timestamps, unique open shift per employee, historical hourly rates and controlled approval functions.
-- Optional face verification: one-to-one comparison for the signed-in employee on a private device, with an encrypted local 128-value template and passphrase. No images or templates are sent to the cloud. Manual attendance is always available.
+- Required face verification for self-service attendance: one-to-one comparison for the signed-in employee on a private device, with an encrypted local 128-value template and passphrase. No images or templates are sent to the cloud. No manual self-service punches. Contact an administrator for documented attendance exceptions.
 - Asia/Manila timezone and Philippine peso (PHP).
 
 ## Important architecture
@@ -22,7 +22,7 @@ Open a terminal in this extracted folder and run:
 python -m http.server 8000 --directory docs
 ```
 
-Open http://localhost:8000. In Windows, try `py -m http.server 8000 --directory docs` if `python` is unavailable. Manual attendance and demo data work offline; optional face verification downloads the pinned models/library and needs internet and a browser supporting camera access and WebCrypto. Online Pages deployment uses HTTPS.
+Open http://localhost:8000. In Windows, try `py -m http.server 8000 --directory docs` if `python` is unavailable. Demo records can be viewed offline; required face verification downloads the pinned models/library and needs internet and a browser supporting camera access and WebCrypto. Online Pages deployment uses HTTPS.
 
 ## Publish using GitHub's web interface
 
@@ -57,11 +57,15 @@ values ('AUTH_USER_UUID', 'EMP-001', 'Company Administrator', 'Administration', 
 7. Reload your Pages URL and sign in with the administrator account. If the project URL and public key are configured, cloud mode never silently falls back to local demo.
 8. To create staff accounts, go to Supabase Authentication → Users, provision an account, then copy the account UUID. In TimeWorks → Employees → Add employee, enter that UUID, a unique employee code, name, department and agreed hourly rate. The browser cannot create privileged Auth accounts or promote users to admin.
 
+### Upgrade an already-installed TimeWorks database
+
+If this exact TimeWorks schema was previously installed, review and run `supabase/face_only_upgrade.sql` in that project's SQL Editor before using the updated website. Do not run the original schema again. The upgrade replaces only the controlled punch function, preserves historical records (including legacy manual punches), and rejects new requests claiming the manual method. For a fresh project, the updated `schema.sql` already includes this restriction. The method label is still a browser assertion, **not** server-validated face proof; a modified client can bypass the local check. Test on a staging instance using separate employee and admin accounts before activating production.
+
 ## How to use
 
 - Staff sign in to their own accounts.
-- In Time clock, choose manual attendance or optional local face verification. For face verification, choose consent, enable your camera, choose an enrollment passphrase (at least eight characters), enroll your own face, then unlock the template with the same passphrase for each face-based punch. An authorized supervisor should verify enrollment independently. You may delete the encrypted template from Settings at any time. If lost, use manual attendance or re-enroll with supervision.
-- Select Time in to begin a shift and Time out to close it. Cloud punches are recorded at PostgreSQL server time. Only one open shift per person is permitted.
+- In Time clock, read and acknowledge the face verification notice, enable your camera, choose an enrollment passphrase (at least eight characters), enroll your own face, then enter the same passphrase and pass a fresh face comparison for every Time In and Time Out. An authorized supervisor should verify enrollment independently. You may delete your encrypted local template at any time. If the template is lost, re-enroll with supervision. If an employee cannot use the camera or face matching fails, contact an administrator to document the actual work time and resolve the exception through an independently reviewed correction process; that process is not implemented as a self-service punch.
+- After enrollment, enable the camera and enter the passphrase. Select Time in to begin a shift and Time out to close it; both buttons require a successful local comparison. Cloud punches are recorded at PostgreSQL server time. Only one open shift per person is permitted.
 - Admin: Attendance → review completed pending shifts individually. Review evidence and exceptions before approval. Approved shifts count toward the draft payroll; rejected and open shifts do not.
 - Payroll → select date range. Employee rates are captured at time-in, so later rate changes do not retroactively change recorded shifts. Export payroll CSV for one row per shift, including full Time In and Time Out timestamps in Asia/Manila, worked hours, approval status, captured hourly rate and draft gross estimate. Export summary CSV for employee-level totals rounded to cents. On the detail export, open shifts have blank time-out and worked hours, and only approved completed shifts contribute to draft gross pay.
 
@@ -73,7 +77,7 @@ Draft regular gross estimate = sum of **elapsed hours × hourly rate captured at
 
 ## Security and privacy: required production review
 
-This is a functional starter, not a certified payroll or biometric identification system. Face matching is **not liveness detection**, is bypassable in client-side software, and can be wrong. The cloud intentionally stores a method label only; it cannot trust the browser's face-match claim. Never use a local match as the sole basis for pay, access, discipline, or identity. Do not use on shared public devices. Browser-local encrypted data can still be targeted by malicious scripts or compromised devices. Use optional/manual alternatives and an employee privacy notice, independent review, retention/deletion policy, documented lawful basis and privacy impact assessment with your data protection officer before deployment. Never enroll someone without their authorization.
+This is a functional starter, not a certified payroll or biometric identification system. Face matching is **not liveness detection**, is bypassable in client-side software, and can be wrong. The cloud intentionally stores a method label only; it cannot trust the browser's face-match claim. Never use a local match as the sole basis for pay, access, discipline, or identity. Do not use on shared public devices. Browser-local encrypted data can still be targeted by malicious scripts or compromised devices. Provide a documented administrator-managed accommodation and attendance-correction process outside employee self-service, an employee privacy notice, independent review, retention/deletion policy, documented lawful basis and privacy impact assessment with your data protection officer before deployment. Never enroll someone without their authorization.
  
 Before live deployment: perform a threat model, production security review, privacy and payroll compliance review, validate camera/model performance for authorized employees, use reviewed and self-hosted pinned dependency builds (the prototype loads pinned CDN dependencies), install/update security patches, implement recovery and admin audit/corrections, enforce administrator MFA, restrict dashboard access, configure retention and backups, and test RLS with separate real test accounts. Admins can see all organization records; staff can read only their own records and profile. Actual privacy compliance depends on implementation and organizational practices, not just this code.
 
@@ -87,14 +91,14 @@ Run `node tests/demo_logic_test.cjs` (Node.js; no dependencies). This logic harn
 - Attempt direct client INSERT/UPDATE/DELETE to profiles/attendance as staff; expect denied. Call admin-only RPCs as staff; expect denied.
 - Punch in twice from separate tabs; expect one open shift. Try time-out without a shift; expect rejection. Verify recorded timestamps originate on the server.
 - Review an open shift (denied), then close and approve it; verify draft gross pay. Change the employee's hourly rate and verify old shifts retain their captured rate.
-- Enroll with consent and check the camera turns off on exit; try a mismatch, wrong passphrase, and manual fallback; verify cloud tables never contain raw images or descriptors. Test in the actual browsers/devices.
+- Enroll with consent and check the camera turns off on exit; try a mismatch, wrong passphrase, unenrolled browser and revoked camera permission; confirm all self-service punches are blocked; verify cloud tables never contain raw images or descriptors. Test in the actual browsers/devices.
 - Check date-range, search, CSV exports, mobile layout and no-access behavior for deactivated accounts.
-- Responsive layout: desktop retains the sidebar and tables; tablets use the compact navigation drawer and adaptive grids; phones show individually labeled attendance, employee and payroll cards. The drawer closes on navigation, Escape, backdrop tap or resize. On the time clock, attendance controls appear before optional face verification. Test the login, camera permission, Time In/Out, approvals, filter controls and all CSV downloads on actual Android/iOS and desktop browsers. The Playwright smoke test also checks the layout at 1440, 1024, 768, 390 and 320 pixels.
+- Responsive layout: desktop retains the sidebar and tables; tablets use the compact navigation drawer and adaptive grids; phones show individually labeled attendance, employee and payroll cards. The drawer closes on navigation, Escape, backdrop tap or resize. On the time clock, required face enrollment and camera controls appear before attendance buttons. Test the login, camera permission, Time In/Out, approvals, filter controls and all CSV downloads on actual Android/iOS and desktop browsers. The Playwright smoke test also checks the layout at 1440, 1024, 768, 390 and 320 pixels.
 - Do not use real employee data until these tests and production reviews are complete.
 
 ## Vibe-coding continuation prompt
 
-> Work on this existing TimeWorks repository. Preserve the vanilla HTML/CSS/JavaScript GitHub Pages frontend, Supabase database schema and server-side authentication/authorization. Add only the requested feature. Keep employee records private, retain the optional manual attendance path, avoid storing images or facial templates in GitHub or Supabase, keep attendance timestamps server-generated, and never expose secret keys. Write and run tests, then explain the change and any deployment steps.
+> Work on this existing TimeWorks repository. Preserve the vanilla HTML/CSS/JavaScript GitHub Pages frontend, Supabase database schema and server-side authentication/authorization. Add only the requested feature. Keep employee records private, require local face verification for self-service punches and preserve administrator-managed exceptions, avoid storing images or facial templates in GitHub or Supabase, keep attendance timestamps server-generated, and never expose secret keys. Write and run tests, then explain the change and any deployment steps.
 
 ## References
 

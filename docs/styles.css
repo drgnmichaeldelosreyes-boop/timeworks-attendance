@@ -17,7 +17,7 @@ main,.view,.content,.heading>div,.panel-head>div,.cell-value,.setting-line stron
 .actions{flex-wrap:wrap;align-items:center}
 .btn{max-width:100%;white-space:normal}
 .dashboard-grid{grid-template-columns:minmax(0,1.7fr) minmax(0,1fr)}
-.clock-layout{grid-template-columns:minmax(285px,1fr) minmax(0,1.4fr)}
+.clock-layout{grid-template-columns:minmax(0,1.4fr) minmax(285px,1fr)}
 .big-clock{font-size:clamp(24px,3.1vw,37px)}
 .clock-panel .big-clock{font-size:clamp(24px,2.9vw,33px)}
 input,select{min-width:0;max-width:100%}
@@ -37,7 +37,7 @@ dialog{max-height:calc(100vh - 24px);max-height:calc(100dvh - 24px);overflow:aut
 @media(max-width:1150px){
   .metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
   .dashboard-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .clock-layout{grid-template-columns:minmax(260px,1fr) minmax(0,1fr)}
+  .clock-layout{grid-template-columns:minmax(0,1fr) minmax(260px,1fr)}
   .content{padding:24px}
   .sidebar{padding:22px 11px}
   .shell{grid-template-columns:210px minmax(0,1fr)}
@@ -137,3 +137,5 @@ dialog{max-height:calc(100vh - 24px);max-height:calc(100dvh - 24px);overflow:aut
   .login-card{padding:22px}
 }
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;transition:none!important}}
+
+.face-required{background:#f6f8fc;border:1px solid var(--line);border-radius:10px;padding:12px}.face-required p{margin:8px 0 0;font-size:13px}

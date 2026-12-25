@@ -7,6 +7,13 @@ const path = require('node:path');
 const {webcrypto,randomUUID} = require('node:crypto');
 const source=fs.readFileSync(path.join(__dirname,'../docs/app.js'),'utf8');
 const html=fs.readFileSync(path.join(__dirname,'../docs/index.html'),'utf8');
+const schema=fs.readFileSync(path.join(__dirname,'../supabase/schema.sql'),'utf8');
+const upgrade=fs.readFileSync(path.join(__dirname,'../supabase/face_only_upgrade.sql'),'utf8');
+const punchFunction=sql=>sql.match(/create (?:or replace )?function public\.record_punch\(p_action text,p_method text\)[\s\S]*?end; \$\$;/)[0].replace('create or replace function','create function');
+assert.equal(punchFunction(schema),punchFunction(upgrade));
+assert.match(punchFunction(schema),/p_method is distinct from 'local_face'/);
+assert.match(punchFunction(schema),/auth\.uid\(\) is null/);
+
 class Element {
   constructor(id=''){
     this.id=id;this.value='';this.innerHTML='';this.textContent='';this.disabled=false;this.checked=false;this.style={};this.dataset={}; this.listeners={};this.attributes={};this.inert=false;
@@ -24,7 +31,8 @@ class Element {
 const elements=Object.fromEntries([...html.matchAll(/id="([^"]+)"/g)].map(m=>[m[1],new Element(m[1])]));
 const fields=['existing_id','user_id','employee_code','full_name','department','hourly_rate','active'];
 elements['employee-form'].elements=Object.fromEntries(fields.map(f=>[f,new Element(f)]));
-elements['punch-method'].value='manual';
+assert.doesNotMatch(html,/id="punch-method"|Manual — subject to review/);
+elements.camera.readyState=2;elements.camera.play=async()=>{};
 const views=[...html.matchAll(/id="(view-[^"]+)"/g)].map(m=>elements[m[1]]);
 const nav=[...html.matchAll(/data-view="([^"]+)"/g)].map(m=>{const n=new Element();n.dataset.view=m[1];return n});
 const labels=[new Element(),new Element()], sidebar=new Element();
@@ -39,11 +47,27 @@ const document={
   createElement:()=>new Element(),head:{append(){}}
 };
 const localStorage={getItem:key=>storage.get(key)??null,setItem:(key,val)=>storage.set(key,val),removeItem:key=>storage.delete(key)};
-const context={document,window:{TIMEWORKS_CONFIG:{},matchMedia:()=>compactMedia,scrollTo(){},addEventListener(){}},localStorage,crypto:{randomUUID,subtle:webcrypto.subtle,getRandomValues:arr=>webcrypto.getRandomValues(arr)},navigator:{},setTimeout:()=>0,clearTimeout(){},setInterval:()=>0,confirm:()=>true,Intl,Date,JSON,console,Blob,URL:captureURL,btoa,atob,TextEncoder,TextDecoder};
+// Synthetic numeric vectors only: no real face images or templates in this test.
+let observedVector=Array(128).fill(0.01), observedCount=1;
+const faceapi={
+  nets:Object.fromEntries(['tinyFaceDetector','faceLandmark68Net','faceRecognitionNet'].map(name=>[name,{loadFromUri:async()=>{}}])),
+  TinyFaceDetectorOptions:function(){},
+  detectAllFaces:()=>({withFaceLandmarks:()=>({withFaceDescriptors:async()=>Array.from({length:observedCount},()=>({detection:{box:{width:120}},descriptor:observedVector}))})})
+};
+const navigator={mediaDevices:{getUserMedia:async()=>({getTracks:()=>[{stop(){},addEventListener(){}}]})}};
+const context={document,window:{TIMEWORKS_CONFIG:{},faceapi,matchMedia:()=>compactMedia,scrollTo(){},addEventListener(){}},localStorage,crypto:{randomUUID,subtle:webcrypto.subtle,getRandomValues:arr=>webcrypto.getRandomValues(arr)},navigator,faceapi,setTimeout:()=>0,clearTimeout(){},setInterval:()=>0,confirm:()=>true,Intl,Date,JSON,console,Blob,URL:captureURL,btoa,atob,TextEncoder,TextDecoder};
 vm.createContext(context);vm.runInContext(source,context);
 const flush=()=>new Promise(r=>setImmediate(r));
 const el=id=>elements[id];
 function clickNav(view){events.click({target:{closest:s=>s==='[data-go],[data-view]'?{dataset:{view}}:null}})}
+function enterPassphrase(pass='test-password'){el('face-passphrase').value=pass;el('face-passphrase').oninput();}
+async function enrollSyntheticFace(){
+  el('face-consent').checked=true;el('face-consent').onchange();
+  await el('camera-toggle').onclick();
+  enterPassphrase();await el('enroll').onclick();
+  assert.match(el('face-status').textContent,/Enrolled/);
+  enterPassphrase();
+}
 async function main(){
   await flush();
   assert.match(el('welcome').textContent,/Alex/);assert.match(el('metrics').innerHTML,/Active employees/);
@@ -64,10 +88,24 @@ async function main(){
   el('menu-toggle').onclick();compactMedia.matches=false;compactMedia.listeners.change();assert.equal(el('main-content').inert,false);assert.equal(el('sidebar').classList.contains('reveal'),false);
 
   clickNav('clock');
-  await el('time-in').onclick();assert.match(el('punch-message').textContent,/Time in recorded/);assert.equal(el('time-in').disabled,true);
+  const countBefore=JSON.parse(storage.get('timeworks-demo-v1')).records.length;
+  assert.equal(el('time-in').disabled,true);
+  await el('time-in').onclick();assert.match(el('punch-message').textContent,/Enroll/);
+  assert.equal(JSON.parse(storage.get('timeworks-demo-v1')).records.length,countBefore);
+  await enrollSyntheticFace();
+  assert.equal(el('time-in').disabled,false);
+  enterPassphrase('wrong-password');await el('time-in').onclick();assert.match(el('punch-message').textContent,/Unable to unlock/);
+  enterPassphrase();observedVector=Array(128).fill(0.5);await el('time-in').onclick();assert.match(el('punch-message').textContent,/did not match/);
+  assert.equal(JSON.parse(storage.get('timeworks-demo-v1')).records.length,countBefore);
+  observedVector=Array(128).fill(0.01);observedCount=2;enterPassphrase();await el('time-in').onclick();assert.match(el('punch-message').textContent,/Exactly one face/);
+  observedCount=1;enterPassphrase();await el('time-in').onclick();assert.match(el('punch-message').textContent,/Time in recorded/);assert.equal(el('time-in').disabled,true);
   let demo=JSON.parse(storage.get('timeworks-demo-v1'));
-  const shift=demo.records.find(r=>r.user_id==='demo-admin'&&!r.time_out);assert.ok(shift);
-  await el('time-out').onclick();assert.match(el('punch-message').textContent,/Time out recorded/);assert.equal(el('time-out').disabled,true);
+  const shift=demo.records.find(r=>r.user_id==='demo-admin'&&!r.time_out);assert.ok(shift);assert.equal(shift.in_method,'local_face');
+  assert.equal(el('time-out').disabled,true);
+  enterPassphrase();observedVector=Array(128).fill(.5);await el('time-out').onclick();assert.match(el('punch-message').textContent,/did not match/);
+  assert.equal(JSON.parse(storage.get('timeworks-demo-v1')).records.find(r=>r.id===shift.id).time_out,null);
+  observedVector=Array(128).fill(.01);enterPassphrase();await el('time-out').onclick();assert.match(el('punch-message').textContent,/Time out recorded/);assert.equal(el('time-out').disabled,true);
+  assert.equal(JSON.parse(storage.get('timeworks-demo-v1')).records.find(r=>r.id===shift.id).out_method,'local_face');
   clickNav('records');
   el('record-search').value='Alex Reyes';el('record-status').value='pending';el('record-search').listeners.input();
   assert.match(el('records-table').innerHTML,new RegExp(shift.id));
@@ -86,7 +124,8 @@ async function main(){
   assert.doesNotMatch(el('records-table').innerHTML,/Alex Reyes/);
   assert.doesNotMatch(el('records-table').innerHTML,/data-review/);
   clickNav('employees');assert.equal(el('crumb').textContent,'Overview');
-  clickNav('clock');assert.equal(el('time-in').disabled,true);
+  clickNav('clock');assert.equal(el('time-in').disabled,true);assert.equal(el('time-out').disabled,true);
+  await enrollSyntheticFace();
   await el('time-out').onclick();assert.match(el('punch-message').textContent,/Time out recorded/);
   const d=JSON.parse(storage.get('timeworks-demo-v1'));assert.equal(d.people.length,7);
   assert.ok(d.records.find(x=>x.user_id==='demo-staff'&&x.time_out));
@@ -157,6 +196,6 @@ async function main(){
   assert.match(staffCsv,/"EMP-002"/);assert.doesNotMatch(staffCsv,/"EMP-001"/);
   el('export-dtr').onclick();
   const staffDtr=await exportedBlob.text();assert.match(staffDtr,/"EMP-002"/);assert.doesNotMatch(staffDtr,/"EMP-001"/);
-  console.log('PASS: responsive menu and accessible table markup, demo logic, payroll summary and shift-detail CSV, Philippine time-in/out including overnight shifts, blank open time-out, approval-based pay and employee export isolation, DTR exact columns, break deductions, lateness, overtime, holiday remarks, and invalid settings.');
+  console.log('PASS: required face verification (synthetic model), rejected unverified/mismatched punches, responsive menu and accessible table markup, demo logic, payroll summary and shift-detail CSV, Philippine time-in/out including overnight shifts, blank open time-out, approval-based pay and employee export isolation, DTR exact columns, break deductions, lateness, overtime, holiday remarks, and invalid settings.');
 }
 main().catch(e=>{console.error(e);process.exitCode=1});

@@ -71,6 +71,7 @@ using (((select private.is_active()) and user_id=(select auth.uid())) or (select
 
 -- Server owns timestamps and rates. The local_face label is a client
 -- assertion only, never a verified biometric proof. All shifts start pending.
+-- Legacy manual labels are retained in historical records, but new punches reject manual.
 create function public.record_punch(p_action text,p_method text)
 returns public.attendance
 language plpgsql security definer set search_path = ''
@@ -82,7 +83,7 @@ declare
 begin
   if auth.uid() is null then raise exception 'Authentication required'; end if;
   if p_action is null or p_action not in ('in','out') then raise exception 'Invalid punch action'; end if;
-  if p_method is null or p_method not in ('manual','local_face') then raise exception 'Invalid method'; end if;
+  if p_method is distinct from 'local_face' then raise exception 'Face verification method required'; end if;
   -- Lock profile to serialize concurrent punches from multiple devices.
   select * into v_profile from public.profiles where id=auth.uid() for update;
   if not found or not v_profile.active then raise exception 'Inactive or unregistered employee'; end if;

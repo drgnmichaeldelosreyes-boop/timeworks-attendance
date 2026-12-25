@@ -57,11 +57,11 @@
       const day=shiftDay(today,-offset);
       people.slice(0, offset===6?3:offset===4?5:6).forEach((p,i)=>{
         const stamp=new Date(day+'T08:'+String(i*3).padStart(2,'0')+':00+08:00').toISOString();
-        records.push({id:'seed-'+offset+'-'+i,user_id:p.id,time_in:stamp,time_out:new Date(new Date(stamp).getTime()+(8+i*.03)*3600000).toISOString(),status:offset===1&&i>3?'pending':'approved',hourly_rate:p.hourly_rate,in_method:'manual',out_method:'manual'});
+        records.push({id:'seed-'+offset+'-'+i,user_id:p.id,time_in:stamp,time_out:new Date(new Date(stamp).getTime()+(8+i*.03)*3600000).toISOString(),status:offset===1&&i>3?'pending':'approved',hourly_rate:p.hourly_rate,in_method:'local_face',out_method:'local_face'});
       });
     }
     const now=Date.now();
-    [people[1],people[3],people[5]].forEach((p,i)=>records.push({id:'seed-today-'+i,user_id:p.id,time_in:new Date(now-(i+1)*3600000).toISOString(),time_out:null,status:'pending',hourly_rate:p.hourly_rate,in_method:'manual'}));
+    [people[1],people[3],people[5]].forEach((p,i)=>records.push({id:'seed-today-'+i,user_id:p.id,time_in:new Date(now-(i+1)*3600000).toISOString(),time_out:null,status:'pending',hourly_rate:p.hourly_rate,in_method:'local_face'}));
     const data={people,records};saveDemo(data);return data;
   }
   function saveDemo(data){localStorage.setItem(DEMO_KEY,JSON.stringify(data));}
@@ -120,7 +120,7 @@
     const headers=['Employee','Date','Time in','Time out','Hours','Status','Method'];
     if(review&&isAdmin())headers.push('Review');
     return table(headers,records.map(r=>{
-      const row=[personCell(person(r.user_id)),esc(dateLabel(r.time_in)),esc(time(r.time_in)),esc(time(r.time_out)),r.time_out?hours(dur(r)):'—',statusPill(r),esc((r.in_method==='local_face'?'Local face':'Manual')+(r.out_method&&r.out_method!==r.in_method?' / '+(r.out_method==='local_face'?'Local face':'Manual'):''))];
+      const row=[personCell(person(r.user_id)),esc(dateLabel(r.time_in)),esc(time(r.time_in)),esc(time(r.time_out)),r.time_out?hours(dur(r)):'—',statusPill(r),esc((r.in_method==='local_face'?'Local face':'Legacy manual')+(r.out_method&&r.out_method!==r.in_method?' / '+(r.out_method==='local_face'?'Local face':'Legacy manual'):''))];
       if(review&&isAdmin())row.push(r.time_out&&r.status==='pending'?'<div class="actions"><button class="btn small outline" data-review="approved" data-id="'+esc(r.id)+'">Approve</button><button class="btn small subtle" data-review="rejected" data-id="'+esc(r.id)+'">Reject</button></div>':'—');
       return row;
     }));
@@ -171,16 +171,21 @@
     $('payroll-table').innerHTML=valid?table(['Employee','Department','Approved shifts','Recorded hours','Approved hours','Pending hours','Rejected hours','Open shifts','Draft gross pay'],rows.map(r=>[personCell(r.p),esc(r.p.department),String(r.shifts),hours(r.recordedHours),hours(r.h),hours(r.pendingHours),hours(r.rejectedHours),String(r.openShifts),'<b>'+money(r.pay)+'</b>'])):'<div class="empty">Select a valid date range.</div>';
   }
   function renderClock(){
-    const open=!!openShift(), enabled=state.profile.active;
+    const open=!!openShift(), enabled=state.profile.active, enrolled=hasFace();
+    const consent=$('face-consent').checked;
+    const cameraReady=!!state.stream&&$('camera').readyState>=2&&consent;
+    const ready=enrolled&&cameraReady&&$('face-passphrase').value.length>=8;
     $('clock-state').textContent=open?'Clocked in':'Clocked out';
     $('clock-state').className='pill '+(open?'open':'neutral');
     shiftSummary($('current-shift'));
-    $('time-in').disabled=open||!enabled||state.busy;
-    $('time-out').disabled=!open||!enabled||state.busy;
-    $('face-status').textContent=hasFace()?'Enrolled on this device':'Not enrolled';
-    $('face-status').className='pill '+(hasFace()?'approved':'neutral');
-    $('enroll').disabled=!state.stream||state.busy;
-    $('clear-face').disabled=!hasFace()||state.busy;
+    $('time-in').disabled=open||!enabled||state.busy||!ready;
+    $('time-out').disabled=!open||!enabled||state.busy||!ready;
+    $('face-status').textContent=enrolled?'Enrolled on this device':'Not enrolled';
+    $('face-status').className='pill '+(enrolled?'approved':'neutral');
+    $('enroll').disabled=!cameraReady||state.busy||$('face-passphrase').value.length<8;
+    $('clear-face').disabled=!enrolled||state.busy;
+    $('settings-clear-face').disabled=!enrolled||state.busy;
+    $('face-readiness').textContent=state.busy?'Working on face verification…':!consent?'Confirm the face verification notice.':!cameraReady?'Enable the camera.':!enrolled?'Enter a passphrase and enroll your face first.':$('face-passphrase').value.length<8?'Enter your enrollment passphrase.':'Ready to scan. Select Time In or Time Out.';
   }
   function render(){
     $('profile-name').textContent=state.profile.full_name;
@@ -416,14 +421,15 @@
     finally{btn.disabled=false;}
   };
 
-  // Optional browser-side face verification. No frame or template is transmitted.
+  // Required browser-side face verification for self-service punches. No frame or template is transmitted.
   const faceKey=()=> 'timeworks-face-v1:'+ (cloud?config.SUPABASE_URL:'demo')+':'+state.profile?.id;
   function hasFace(){try{return !!localStorage.getItem(faceKey());}catch{return false;}}
   function faceMessage(msg,bad=false){$('face-message').textContent=msg;$('face-message').style.color=bad?'#b23535':'';}
   function punchMessage(msg,bad=false){$('punch-message').textContent=msg;$('punch-message').className='notice'+(bad?' bad':'');}
   function clearFace(){
+    if(state.busy)return;
     if(!hasFace()){toast('No enrollment on this device.');return;}
-    if(!confirm('Delete your local face enrollment? Manual attendance will remain available.'))return;
+    if(!confirm('Delete your local face enrollment? You must enroll again before clocking in or out.'))return;
     localStorage.removeItem(faceKey());$('face-passphrase').value='';renderClock();faceMessage('Your face enrollment was deleted.');toast('Enrollment removed.');
   }
   $('clear-face').onclick=clearFace;$('settings-clear-face').onclick=clearFace;
@@ -435,17 +441,22 @@
   $('camera-toggle').onclick=async()=>{
     if(state.busy)return;
     if(state.stream){stopCamera();return;}
-    if(!$('face-consent').checked){faceMessage('Please choose the optional verification consent before enabling the camera.',true);return;}
+    if(!$('face-consent').checked){faceMessage('Please confirm the face verification notice before enabling the camera.',true);return;}
     if(!navigator.mediaDevices?.getUserMedia){faceMessage('Camera access requires HTTPS or localhost in a supported browser.',true);return;}
     try{
       const current=state.profile.id;
       const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:640},height:{ideal:480}},audio:false});
-      if(state.view!=='clock'||state.profile?.id!==current){stream.getTracks().forEach(t=>t.stop());return;}
-      state.stream=stream;$('camera').srcObject=stream;await $('camera').play();
+      if(state.view!=='clock'||state.profile?.id!==current||!$('face-consent').checked){stream.getTracks().forEach(t=>t.stop());return;}
+      state.stream=stream;
+      stream.getTracks().forEach(track=>track.addEventListener('ended',()=>{if(state.stream===stream){stopCamera();faceMessage('Camera disconnected. Re-enable it or contact your administrator.',true);}}));
+      $('camera').srcObject=stream;await $('camera').play();
+      if(state.stream!==stream||state.view!=='clock'||state.profile?.id!==current||!$('face-consent').checked){stream.getTracks().forEach(t=>t.stop());return;}
       $('camera').parentElement.classList.add('on');$('camera-placeholder').classList.add('hidden');$('camera-guide').classList.remove('hidden');$('camera-toggle').textContent='Disable camera';renderClock();faceMessage('Position your own face within the frame in good lighting.');
     }catch(e){stopCamera();faceMessage('Camera unavailable: '+e.message,true);}
   };
-  $('face-consent').onchange=()=>{if(!$('face-consent').checked){stopCamera();faceMessage('Camera disabled. You can continue with manual attendance.');}};
+  $('face-consent').onchange=()=>{if(!$('face-consent').checked){stopCamera();faceMessage('Camera disabled. Contact your administrator if you cannot use face verification.');}else renderClock();};
+  $('face-passphrase').oninput=()=>{if(state.profile)renderClock();};
+  ['loadeddata','emptied'].forEach(event=>$('camera').addEventListener(event,()=>{if(state.profile)renderClock();}));
   async function models(){
     if(!state.models)state.models=(async()=>{
       if(!window.faceapi)await script('https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js');
@@ -459,9 +470,11 @@
     faceMessage('Loading face models and analyzing the camera locally…');await models();
     if(!state.stream||!$('face-consent').checked)throw Error('Camera was stopped.');
     const detections=await faceapi.detectAllFaces($('camera'),new faceapi.TinyFaceDetectorOptions({inputSize:320,scoreThreshold:.65})).withFaceLandmarks().withFaceDescriptors();
-    if(detections.length!==1)throw Error('Exactly one face must be in the frame. Try again or select manual attendance.');
+    if(detections.length!==1)throw Error('Exactly one face must be in the frame. Reposition yourself and try again.');
     if(detections[0].detection.box.width<90)throw Error('Move closer to the camera and try again.');
-    return Array.from(detections[0].descriptor);
+    const sample=Array.from(detections[0].descriptor);
+    if(sample.length!==128||!sample.every(Number.isFinite))throw Error('Face scan failed. Try again in good lighting.');
+    return sample;
   }
   const b64=bytes=>btoa(String.fromCharCode(...new Uint8Array(bytes)));
   const unb64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
@@ -496,22 +509,25 @@
     finally{$('face-passphrase').value='';state.busy=false;renderClock();}
   };
   async function verifyFace(){
-    const saved=localStorage.getItem(faceKey());if(!saved)throw Error('Enroll your face on this device first, or choose manual attendance.');
+    const saved=localStorage.getItem(faceKey());if(!saved)throw Error('Enroll your face on this device first.');
     const passphrase=$('face-passphrase').value;
     const reference=await decryptTemplate(saved,passphrase),sample=await descriptor();
     const distance=Math.sqrt(sample.reduce((s,x,i)=>s+(x-reference[i])**2,0));
-    if(!Number.isFinite(distance)||distance>.5)throw Error('Local face comparison did not match. Retry or use manual attendance.');
+    if(!Number.isFinite(distance)||distance>.5)throw Error('Face comparison did not match. Try again or contact your administrator.');
     faceMessage('Local face comparison matched. Attendance remains subject to administrator review.');
   }
   async function punch(action){
     if(state.busy)return;
-    const method=$('punch-method').value;
+    if(!state.profile?.active||state.view!=='clock'){punchMessage('Open your active account time clock first.',true);return;}
+    const method='local_face';
     if(action==='in'&&openShift()||action==='out'&&!openShift()){punchMessage('Refresh the time clock and try again.',true);return;}
     state.busy=true;renderClock();$('punch-message').classList.add('hidden');
-    const identity=state.profile.id;
+    const identity=state.profile.id,stream=state.stream;
     try{
-      if(method==='local_face')await verifyFace();
-      if(state.profile?.id!==identity||state.view!=='clock')throw Error('Punch cancelled.');
+      if(!hasFace())throw Error('Enroll your face on this device first.');
+      if(!stream||!$('face-consent').checked||$('camera').readyState<2)throw Error('Enable the camera and confirm the face verification notice.');
+      await verifyFace();
+      if(state.profile?.id!==identity||!state.profile.active||state.view!=='clock'||state.stream!==stream||!$('face-consent').checked||$('camera').readyState<2)throw Error('Punch cancelled.');
       if(cloud){requireData(await state.client.rpc('record_punch',{p_action:action,p_method:method}));}
       else{
         const d=getDemo(),active=d.records.find(r=>r.user_id===identity&&!r.time_out);
