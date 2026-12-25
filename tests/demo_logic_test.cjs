@@ -8,8 +8,8 @@ const {webcrypto,randomUUID} = require('node:crypto');
 const source=fs.readFileSync(path.join(__dirname,'../docs/app.js'),'utf8');
 const html=fs.readFileSync(path.join(__dirname,'../docs/index.html'),'utf8');
 const schema=fs.readFileSync(path.join(__dirname,'../supabase/schema.sql'),'utf8');
-const upgrade=fs.readFileSync(path.join(__dirname,'../supabase/present_snapshots_upgrade.sql'),'utf8');
-const punchFunction=sql=>sql.match(/create (?:or replace )?function public\.record_punch_with_photo\(p_action text,p_method text,p_photo_b64 text\)[\s\S]*?end; \$\$;/)[0].replace('create or replace function','create function');
+const upgrade=fs.readFileSync(path.join(__dirname,'../supabase/cloud_face_enrollment_upgrade.sql'),'utf8');
+const punchFunction=sql=>sql.match(/create (?:or replace )?function public\.record_punch_with_enrolled_photo\(p_action text,p_method text,p_photo_b64 text,p_enrollment_id uuid\)[\s\S]*?end; \$\$;/)[0].replace('create or replace function','create function');
 assert.equal(punchFunction(schema),punchFunction(upgrade));
 assert.match(punchFunction(schema),/p_method is distinct from 'local_face'/);
 assert.match(punchFunction(schema),/auth\.uid\(\) is null/);
@@ -17,6 +17,12 @@ assert.match(punchFunction(schema),/insert into public\.attendance_snapshots/);
 assert.match(schema,/alter table public\.attendance_snapshots enable row level security/);
 assert.match(schema,/using \(\(select private\.is_admin\(\)\) and captured_at >= now\(\)-interval '7 days'\)/);
 assert.match(upgrade,/drop function if exists public\.record_punch\(text,text\)/);
+assert.match(upgrade,/drop function if exists public\.record_punch_with_photo\(text,text,text\)/);
+assert.match(schema,/vault\.create_secret/);
+assert.match(schema,/revoke all on vault\.secrets/);
+assert.match(schema,/create (?:or replace )?function public\.reset_face_enrollment/);
+assert.doesNotMatch(html,/id="clear-face"|id="settings-clear-face"/);
+assert.ok(html.indexOf('id="time-in"')>html.indexOf('id="camera"')&&html.indexOf('id="time-out"')<html.indexOf('class="panel punch-panel"'));
 
 class Element {
   constructor(id=''){
@@ -68,7 +74,7 @@ const indexedDB={open(){
     request.result={objectStoreNames:{contains:()=>true},close(){},transaction(){
       const tx={objectStore(){
         function op(result){const req={result};setImmediate(()=>tx.oncomplete?.());return req;}
-        return {get:key=>op(vaultRows.get(key)),put:(value,key)=>{vaultRows.set(key,value);return op(key);},delete:key=>{vaultRows.delete(key);return op(undefined);}};
+        return {get:key=>op(vaultRows.get(key)),put:(value,key)=>{vaultRows.set(key,value);return op(key);},add:(value,key)=>{if(vaultRows.has(key))throw Error('Duplicate enrollment');vaultRows.set(key,value);return op(key);},delete:key=>{vaultRows.delete(key);return op(undefined);}};
       }};return tx;
     }};
     request.onsuccess?.();
@@ -95,6 +101,7 @@ async function enrollSyntheticFace(){
   await el('camera-toggle').onclick();
   await el('enroll').onclick();
   assert.match(el('face-status').textContent,/Enrolled/);
+  assert.equal(el('enroll').classList.contains('hidden'),true);assert.equal(el('enroll').disabled,true);
 }
 async function main(){
   await flush();
@@ -133,6 +140,7 @@ async function main(){
   assert.equal(el('time-in').disabled,false);
   const savedEnrollment=vaultRows.get('timeworks-face-v2:demo:demo-admin');
   assert.ok(savedEnrollment);assert.equal(savedEnrollment.key.extractable,false);assert.ok(savedEnrollment.payload.byteLength>0);
+  await el('enroll').onclick();assert.match(el('face-message').textContent,/already enrolled/i);assert.equal(vaultRows.get('timeworks-face-v2:demo:demo-admin'),savedEnrollment);
   assert.equal(storage.get('timeworks-face-v1:demo:demo-admin'),undefined);
   observedVector=Array(128).fill(0.5);await el('time-in').onclick();assert.match(el('punch-message').textContent,/did not match/);
   assert.equal(JSON.parse(storage.get('timeworks-demo-v1')).records.length,countBefore);assert.equal(JSON.parse(storage.get('timeworks-demo-v1')).photos.length,0);
@@ -264,6 +272,7 @@ async function cloudLoginContract(){
     {id:'cloud-admin',employee_code:'EMP-900',full_name:'Cloud Administrator',department:'Office',hourly_rate:100,active:true,role:'admin',email:'admin@example.test',password:'sample-admin-password'}
   ];
   let signedIn=null,onAuth=()=>{};
+  const cloudVault=new Map();
   const result=data=>({data,error:null});
   const client={
     auth:{
@@ -276,6 +285,25 @@ async function cloudLoginContract(){
         signedIn=account;return result({user:{id:account.id}});
       },
       signOut:async()=>{signedIn=null;onAuth('SIGNED_OUT',null);return result(null);}
+    },
+    rpc:async(name,args={})=>{
+      const fail=message=>({data:null,error:{message}});
+      if(!signedIn)return fail('Authentication required');
+      const current=cloudVault.get(signedIn.id);
+      if(name==='face_enrollment_status')return result(current?{enrollment_id:current.enrollment_id}:null);
+      if(name==='enroll_face_once'){
+        if(current)return fail('Already enrolled');
+        const row={user_id:signedIn.id,enrollment_id:randomUUID(),template:args.p_template};
+        cloudVault.set(signedIn.id,row);return result({enrollment_id:row.enrollment_id});
+      }
+      if(name==='get_my_face_template')return result(current||null);
+      if(name==='list_face_enrollments')return signedIn.role==='admin'?result([...cloudVault.values()].map(({user_id,enrollment_id})=>({user_id,enrollment_id}))):fail('Administrator required');
+      if(name==='reset_face_enrollment'){
+        if(signedIn.role!=='admin')return fail('Administrator required');
+        if(cloudVault.get(args.p_user_id)?.enrollment_id!==args.p_enrollment_id)return fail('Enrollment changed');
+        cloudVault.delete(args.p_user_id);return result(null);
+      }
+      return fail('Unexpected RPC '+name);
     },
     from:name=>{
       const q={select(){return q;},eq(){return q;},order(){return q;},maybeSingle:async()=>result(signedIn),
@@ -300,11 +328,15 @@ async function cloudLoginContract(){
   assert.equal(el('app').classList.contains('hidden'),false);
   assert.equal(el('profile-name').textContent,'Cloud Employee');
   assert.equal(el('present-panel').classList.contains('hidden'),true);
+  clickNav('clock');await enrollSyntheticFace();
+  assert.equal(cloudVault.get('cloud-staff').template.length,128);
+  assert.ok(![...vaultRows.keys()].some(k=>k.includes('cloud-staff')));
   await el('signout').onclick();assert.equal(signedIn,null);
   // A persisted but separately authenticated staff session can reopen only its own ID.
   signedIn=accounts[0];
   await employeeLogin('EMP-900');assert.equal(el('app').classList.contains('hidden'),true);assert.match(el('login-error').textContent,/does not match/);
   await employeeLogin('EMP-101');assert.equal(el('app').classList.contains('hidden'),false);assert.equal(el('profile-name').textContent,'Cloud Employee');
+  assert.equal(el('enroll').classList.contains('hidden'),true);
   await el('signout').onclick();
   el('admin-access').onclick();el('auth-email').value='staff@example.test';el('auth-password').value='sample-staff-password';
   await el('login-form').listeners.submit({preventDefault(){}});
@@ -312,6 +344,14 @@ async function cloudLoginContract(){
   el('admin-access').onclick();el('auth-email').value='admin@example.test';el('auth-password').value='sample-admin-password';
   await el('login-form').listeners.submit({preventDefault(){}});
   assert.equal(el('app').classList.contains('hidden'),false);assert.equal(el('profile-name').textContent,'Cloud Administrator');
-  console.log('PASS: mocked cloud login, first-time auth setup, ID bound to authenticated employee, role isolation and separate admin credentials.');
+  clickNav('employees');
+  assert.match(el('employees-table').innerHTML,/Reset face/);
+  const id=cloudVault.get('cloud-staff').enrollment_id;
+  events.click({target:{closest:s=>s==='[data-reset-face]'?{dataset:{resetFace:'cloud-staff',enrollmentId:id},disabled:false}:null}});
+  for(let i=0;i<8;i++)await flush();
+  assert.equal(cloudVault.has('cloud-staff'),false);
+  await el('signout').onclick();signedIn=accounts[0];await employeeLogin('EMP-101');
+  assert.equal(el('enroll').classList.contains('hidden'),false);
+  console.log('PASS: locked cloud enrollment, cross-device account reuse, administrator-only reset, mocked cloud login, first-time auth setup, ID bound to authenticated employee, role isolation and separate admin credentials.');
 }
 main().then(cloudLoginContract).catch(e=>{console.error(e);process.exitCode=1});

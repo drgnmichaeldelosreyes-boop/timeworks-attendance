@@ -1,6 +1,13 @@
 -- Existing TimeWorks project only. This adds restricted snapshots and replaces the
 -- old punch API. Review and back up the project before applying; do not rerun schema.sql.
 begin;
+do $$
+begin
+  if to_regclass('private.face_enrollments') is not null then
+    raise exception 'Cloud face enrollment upgrade is already installed; do not run this historical upgrade';
+  end if;
+end $$;
+
 -- Private attendance snapshots, not biometric templates. Restrict photos to active admins.
 create table public.attendance_snapshots (
   attendance_id uuid not null references public.attendance(id) on delete cascade,

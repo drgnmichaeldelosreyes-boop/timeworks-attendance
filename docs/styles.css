@@ -167,3 +167,14 @@ dialog{max-height:calc(100vh - 24px);max-height:calc(100dvh - 24px);overflow:aut
 .login-card .login-tabs .btn{min-height:44px}
 .login-card #forget-session{margin-top:10px;font-size:12px}
 .login-card #demo-login-note{padding:11px 12px;border:1px solid var(--line);border-radius:8px;background:#f5f7fb}
+
+/* Keep punch controls next to the face preview on all screen sizes. */
+.verification-consent{margin:0 0 12px;align-items:flex-start}
+.camera-panel .camera-actions{margin:10px 0 8px}
+.camera-panel .camera-punch-actions{margin:8px 0 4px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.camera-panel .camera-punch-actions .btn{min-height:50px}
+.camera-readiness{font-size:12px!important;margin:8px 0 4px!important}
+.verification-details{margin-top:10px;color:var(--muted);font-size:12px}
+.verification-details summary{cursor:pointer;color:#2c548d;font-weight:650;padding:5px 0}
+.verification-details .fine{margin-top:6px!important}
+@media(max-width:850px){.camera-panel .camera-frame{aspect-ratio:16/10;max-height:260px}.camera-panel .camera-placeholder{padding:12px}.camera-panel .scan-frame{width:66px;height:66px}.camera-panel .scan-frame span{font-size:34px}.camera-panel .camera-actions .btn{min-height:44px}}
