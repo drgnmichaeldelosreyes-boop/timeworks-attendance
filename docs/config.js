@@ -2,6 +2,6 @@
 // Never insert a service_role, secret key, password, or database connection string here.
 // Leave placeholders unchanged to use browser-only demo mode.
 window.TIMEWORKS_CONFIG = {
-  SUPABASE_URL: "YOUR_SUPABASE_PROJECT_URL",
-  SUPABASE_PUBLIC_KEY: "YOUR_SUPABASE_PUBLISHABLE_KEY"
+  SUPABASE_URL: "https://vduelxzieyzzbvvdowzc.supabase.co",
+  SUPABASE_PUBLIC_KEY: "sb_publishable_AvtkfQmY1Er60MmwZU25-g_267aI3lB"
 };
