@@ -24,6 +24,10 @@
   const state = {profile:null,people:[],records:[],departments:[],departmentError:false,view:'dashboard',entry:null,loginMode:'employee',pendingCode:'',loginBusy:false,faceEnrolled:false,faceLegacy:false,faceStoreError:false,enrollmentId:null,enrollmentList:[],enrollmentListError:false,client:null,stream:null,models:null,busy:false,photos:[],photoError:false};
   // Schedules are wall-clock Philippine times, not UTC instants.
   const NEW_DEPARTMENT='__new_department__';
+  const PROFILE_FIELDS='id,employee_code,full_name,department,role,active,created_at,updated_at,shift_start,shift_end,break_minutes';
+  const ATTENDANCE_FIELDS='id,user_id,time_in,time_out,in_method,out_method,status,reviewed_by,reviewed_at,created_at,shift_start,shift_end,break_minutes';
+  const withoutRate=({hourly_rate,...row})=>row;
+
   const SHIFT_PRESETS={
     office:{shift_start:'08:30',shift_end:'17:30',break_minutes:60},
     warehouse:{shift_start:'07:30',shift_end:'16:30',break_minutes:60}
@@ -107,10 +111,14 @@
   function saveDemo(data){localStorage.setItem(DEMO_KEY,JSON.stringify(data));}
   function requireData(result){if(result.error)throw Error(result.error.message);return result.data;}
   async function allRows(name, sortField){
-    const out=[];
+    const out=[],admin=isAdmin(),identity=state.profile?.id;
+    const fields=name==='profiles'?PROFILE_FIELDS:ATTENDANCE_FIELDS;
     for(let start=0;;start+=500){
-      const rows=requireData(await state.client.from(name).select('*').order(sortField,{ascending:false}).order('id',{ascending:true}).range(start,start+499));
-      out.push(...rows);if(rows.length<500)break;
+      const rows=admin
+        ?requireData(await state.client.rpc(name==='profiles'?'admin_payroll_profiles':'admin_payroll_attendance',{p_offset:start}))
+        :requireData(await state.client.from(name).select(fields).order(sortField,{ascending:false}).order('id',{ascending:true}).range(start,start+499));
+      if(state.profile?.id!==identity||isAdmin()!==admin)throw Error('Account session changed.');
+      out.push(...(admin?rows:rows.map(withoutRate)));if(rows.length<500)break;
     }
     return out;
   }
@@ -120,14 +128,16 @@
       const d=getDemo(),id=state.entry?.id;
       state.profile=d.people.find(p=>p.id===id&&p.active&&p.role===state.entry?.role);
       if(!state.profile)throw Error('Sign in to an active demo account.');
+      if(!isAdmin())state.profile=withoutRate(state.profile);
       state.people=isAdmin()?d.people:[state.profile];
       if(isAdmin())state.departments=d.departments;
-      state.records=(isAdmin()?d.records:d.records.filter(r=>r.user_id===id)).sort((a,b)=>b.time_in.localeCompare(a.time_in));
+      state.records=(isAdmin()?d.records:d.records.filter(r=>r.user_id===id).map(withoutRate)).sort((a,b)=>b.time_in.localeCompare(a.time_in));
       if(isAdmin()){const ids=new Set(presentRecords().map(r=>r.id));state.photos=d.photos.filter(p=>ids.has(p.attendance_id));}
     }else{
       const user=requireData(await state.client.auth.getUser()).user;
       if(!user)throw Error('Please sign in.');
-      state.profile=requireData(await state.client.from('profiles').select('*').eq('id',user.id).maybeSingle());
+      state.profile=requireData(await state.client.from('profiles').select(PROFILE_FIELDS).eq('id',user.id).maybeSingle());
+      if(state.profile)state.profile=withoutRate(state.profile);
       if(!state.profile||!state.profile.active||state.profile.id!==state.entry?.id||state.profile.role!==state.entry?.role)throw Error('Your account is inactive or the session has changed. Sign in again.');
       [state.people,state.records]=await Promise.all([allRows('profiles','employee_code'),allRows('attendance','time_in')]);
       if(isAdmin()){
@@ -194,6 +204,7 @@
   function renderDashboard(){
     const today=dateKey(), todayRecords=state.records.filter(r=>dateKey(r.time_in)===today), open=state.records.filter(r=>!r.time_out), pending=state.records.filter(r=>r.time_out&&r.status==='pending');
     $('welcome').textContent='Good day, '+state.profile.full_name.split(' ')[0];
+    $('dashboard-intro').textContent=isAdmin()?'Track your people, attendance and payroll in one place.':'View your attendance, work schedule and time clock.';
     $('metrics').innerHTML=(isAdmin()?[
       metric('Active employees',state.people.filter(p=>p.active).length,'Across all departments','♙'),
       metric('Clocked in',open.length,'Currently on shift','◷'),
@@ -201,7 +212,7 @@
       metric('Pending reviews',pending.length,'Completed shifts to review','▤')
     ]:[
       metric('Shifts today',todayRecords.length,'Your attendance today','◷'),metric('Hours today',hours(todayRecords.reduce((s,r)=>s+dur(r),0)),'Completed shifts','↗'),
-      metric('Pending reviews',pending.length,'Awaiting administrator','▤'),metric('Hourly rate',money(Number(state.profile.hourly_rate)),'Current regular pay rate','₱')
+      metric('Pending reviews',pending.length,'Awaiting administrator','▤'),metric('Attendance days',new Set(state.records.filter(r=>dateKey(r.time_in)>=shiftDay(today,-6)&&dateKey(r.time_in)<=today).map(r=>dateKey(r.time_in))).size,'Last seven days','✓')
     ]).join('');
     const days=Array.from({length:7},(_,i)=>shiftDay(today,i-6));
     const counts=days.map(d=>state.records.filter(r=>r.time_out&&dateKey(r.time_in)===d).length);
@@ -229,6 +240,7 @@
   }
   function renderRecords(){$('records-table').innerHTML=attendanceTable(filteredRecords(),true);}
   function renderEmployees(){
+    if(!isAdmin()){$('employees-table').innerHTML='';return;}
     const q=$('employee-search').value.trim().toLowerCase();
     const rows=state.people.filter(p=>(p.full_name+' '+p.employee_code+' '+p.department).toLowerCase().includes(q)).sort((a,b)=>a.employee_code.localeCompare(b.employee_code));
     $('employees-table').innerHTML=table(['Employee','Department','Role','Work schedule','Hourly rate','Status','Face enrollment','Action'],rows.map(p=>{
@@ -239,6 +251,7 @@
     }));
   }
   function payrollRows(){
+    if(!isAdmin())return [];
     const from=$('pay-from').value,to=$('pay-to').value;
     if(!from||!to||from>to)return [];
     return state.people.map(p=>{
@@ -260,6 +273,7 @@
     });
   }
   function renderPayroll(){
+    if(!isAdmin()){$('payroll-metrics').innerHTML='';$('payroll-table').innerHTML='';return;}
     const valid=$('pay-from').value&&$('pay-to').value&&$('pay-from').value<=$('pay-to').value;
     const rows=payrollRows();
     $('payroll-metrics').innerHTML=[
@@ -294,12 +308,14 @@
     $('mode-banner').classList.toggle('hidden',cloud);
     $('signout-label').textContent='Sign out';
     document.querySelectorAll('.admin-only').forEach(x=>x.classList.toggle('hidden',!isAdmin()));
+    $('nav-payroll').classList.toggle('hidden',!isAdmin());$('currency-setting').classList.toggle('hidden',!isAdmin());
+    $('view-payroll').inert=!isAdmin();$('employee-dialog').inert=!isAdmin();
     $('settings-connection').innerHTML='<div class="setting-line"><span>Mode</span><strong>'+ (cloud?'Supabase cloud':'Local demo')+'</strong></div><div class="setting-line"><span>Account</span><strong>'+esc(state.profile.employee_code)+'</strong></div>';
     renderDashboard(); renderClock(); renderRecords(); if(isAdmin()){renderEmployees();renderShiftSettings();}else {$('employees-table').innerHTML='';$('shift-department').innerHTML='';$('department-suggestions').innerHTML='';$('shift-settings-panel').classList.add('hidden');}renderPayroll();
   }
   function navigate(view){
     if(!state.entry||!state.profile)return;
-    if(view==='employees'&&!isAdmin())view='dashboard';
+    if(['employees','payroll'].includes(view)&&!isAdmin())view='dashboard';
     if(view!=='dashboard')closeSnapshot();
     if(view!=='clock')stopCamera();
     state.view=view;
@@ -345,6 +361,7 @@
   }
   function clearEntry(){
     setMenu(false);closeSnapshot();stopCamera();
+    if($('employee-dialog').open)$('employee-dialog').close();$('employee-form').reset();$('employee-error').textContent='';
     state.entry=null;state.profile=null;state.people=[];state.records=[];state.photos=[];state.departments=[];state.departmentError=false;state.faceEnrolled=false;state.faceLegacy=false;state.faceStoreError=false;state.enrollmentId=null;state.enrollmentList=[];state.enrollmentListError=false;
     $('face-consent').checked=false;$('face-message').textContent='Enroll once. An administrator must reset enrolled accounts if needed.';
     ['present-table','present-count','present-photo-note','recent-table','records-table','employees-table','payroll-table','metrics','payroll-metrics','settings-connection','dash-shift','current-shift','welcome','profile-name','profile-role','profile-avatar','punch-message'].forEach(id=>{$(id).innerHTML='';});
@@ -355,7 +372,7 @@
   async function cloudProfile(){
     const user=requireData(await state.client.auth.getUser()).user;
     if(!user)throw Error('Sign in to this device first.');
-    const profile=requireData(await state.client.from('profiles').select('*').eq('id',user.id).maybeSingle());
+    const profile=requireData(await state.client.from('profiles').select(PROFILE_FIELDS).eq('id',user.id).maybeSingle());
     if(!profile||!profile.active)throw Error('Your account has not been activated. Contact your administrator.');
     return profile;
   }
@@ -498,6 +515,7 @@
   const validDay=day=>/^\d{4}-\d{2}-\d{2}$/.test(day)&&Number.isFinite(Date.parse(day+'T12:00:00+08:00'))&&dateKey(day+'T12:00:00+08:00')===day;
   const roundDtr=n=>Number(n.toFixed(2));
   $('export-dtr').onclick=()=>{
+    if(!isAdmin())return;
     const from=$('pay-from').value,to=$('pay-to').value;
     if(!validDay(from)||!validDay(to)||from>to){toast('Select a valid pay period.');return;}
     const legacy=scheduleOf({shift_start:$('dtr-start').value,shift_end:$('dtr-end').value,break_minutes:$('dtr-break').value.trim()});
@@ -536,6 +554,7 @@
 
   // Preserve the per-employee summary. The main payroll CSV is now one row per shift.
   $('export-payroll-summary').onclick=()=>{
+    if(!isAdmin())return;
     const rows=payrollRows();
     const from=$('pay-from').value,to=$('pay-to').value;
     if(!from||!to||from>to){toast('Select a valid pay period.');return;}
@@ -546,6 +565,7 @@
     toast('Payroll summary CSV exported.');
   };
   $('export-payroll').onclick=()=>{
+    if(!isAdmin())return;
     const from=$('pay-from').value,to=$('pay-to').value;
     if(!from||!to||from>to){toast('Select a valid pay period.');return;}
     // A shift's Philippine time-in date determines its period; overnight time-outs retain their actual date.
@@ -564,6 +584,7 @@
   };
 
   async function reviewShift(id,verdict,btn){
+    if(!isAdmin())return;
     if(!confirm(verdict==='approved'?'Approve this completed shift for draft payroll?':'Reject this completed shift? It will not be included in draft payroll.'))return;
     btn.disabled=true;
     try{
@@ -654,6 +675,7 @@
   $('add-employee').onclick=()=>employeeDialog();
   $('close-dialog').onclick=()=>$('employee-dialog').close();
   function employeeDialog(id){
+    if(!isAdmin())return;
     const form=$('employee-form');form.reset();$('employee-error').textContent='';
     const p=id?state.people.find(x=>x.id===id):null;
     form.elements.existing_id.value=p?.id||'';
@@ -908,12 +930,12 @@
       if(!stream||!$('face-consent').checked||$('camera').readyState<2)throw Error('Enable the camera and confirm the face verification notice.');
       const {photo,enrollmentId}=await verifyFace();
       if(state.profile?.id!==identity||!state.profile.active||state.view!=='clock'||state.stream!==stream||!$('face-consent').checked||$('camera').readyState<2)throw Error('Punch cancelled.');
-      if(cloud){requireData(await state.client.rpc('record_punch_with_enrolled_photo',{p_action:action,p_method:method,p_photo_b64:photo,p_enrollment_id:enrollmentId}));}
+      if(cloud){requireData(await state.client.rpc('record_attendance_punch',{p_action:action,p_method:method,p_photo_b64:photo,p_enrollment_id:enrollmentId}));}
       else{
         const saved=await vaultRead(faceKey());if(!saved||localEnrollmentId(saved)!==enrollmentId)throw Error('Enrollment changed. Refresh first.');
         const d=getDemo(),active=d.records.find(r=>r.user_id===identity&&!r.time_out);
         const stamp=new Date().toISOString();let record;
-        if(action==='in'){if(active)throw Error('You already have an open shift.');record={id:crypto.randomUUID(),user_id:identity,time_in:stamp,time_out:null,status:'pending',hourly_rate:state.profile.hourly_rate,...scheduleOf(d.people.find(p=>p.id===identity)),in_method:method};d.records.unshift(record);}
+        if(action==='in'){if(active)throw Error('You already have an open shift.');record={id:crypto.randomUUID(),user_id:identity,time_in:stamp,time_out:null,status:'pending',hourly_rate:d.people.find(p=>p.id===identity).hourly_rate,...scheduleOf(d.people.find(p=>p.id===identity)),in_method:method};d.records.unshift(record);}
         else{if(!active)throw Error('No open shift to close.');active.time_out=stamp;active.out_method=method;record=active;}
         d.photos.push({attendance_id:record.id,punch:action,photo_b64:photo,captured_at:stamp});
         saveDemo(d);

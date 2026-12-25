@@ -30,12 +30,22 @@ assert.match(shiftSql,/if auth\.uid\(\) is null or not private\.is_admin\(\) the
 assert.match(shiftSql,/grant execute on function public\.create_employee_with_schedule/);
 assert.doesNotMatch(shiftSql,/update public\.attendance set/);
 const deptSql=fs.readFileSync(path.join(__dirname,'../supabase/department_settings_upgrade.sql'),'utf8');
-const deptBlock=sql=>sql.slice(sql.indexOf('-- Persist department names'),sql.indexOf('\ncommit;',sql.indexOf('-- Persist department names'))).trim();
+const deptBlock=sql=>sql.slice(sql.indexOf('-- Persist department names'),sql.includes('-- Salary privacy:')?sql.indexOf('-- Salary privacy:'):sql.indexOf('\ncommit;',sql.indexOf('-- Persist department names'))).trim();
 assert.equal(deptBlock(schema),deptBlock(deptSql));
 assert.match(deptSql,/alter table private\.department_settings enable row level security/);
 assert.match(deptSql,/revoke all on private\.department_settings from public,anon,authenticated/);
 assert.match(deptSql,/auth\.uid\(\) is null or not private\.is_admin\(\)/);
 assert.doesNotMatch(deptSql,/update public\.attendance/);
+const salarySql=fs.readFileSync(path.join(__dirname,'../supabase/admin_payroll_only_upgrade.sql'),'utf8');
+const salaryBlock=sql=>sql.slice(sql.indexOf('-- Salary privacy:'),sql.indexOf('\ncommit;',sql.indexOf('-- Salary privacy:'))).trim();
+assert.equal(salaryBlock(schema),salaryBlock(salarySql));
+assert.match(salarySql,/revoke select on public\.profiles,public\.attendance from public,anon,authenticated/);
+assert.match(salarySql,/revoke select \(hourly_rate\) on public\.profiles/);
+assert.match(salarySql,/revoke select \(hourly_rate\) on public\.attendance/);
+assert.match(salarySql,/revoke all on function public\.record_punch_with_enrolled_photo\(text,text,text,uuid\)/);
+assert.match(salarySql,/if auth\.uid\(\) is null or not private\.is_admin\(\) then/);
+assert.match(salarySql,/returns boolean language sql security invoker/);
+assert.match(html,/id="nav-payroll" data-view="payroll" class="nav admin-only hidden"/);
 
 assert.ok(html.indexOf('id="time-in"')>html.indexOf('id="camera"')&&html.indexOf('id="time-out"')<html.indexOf('class="panel punch-panel"'));
 
@@ -328,19 +338,29 @@ async function main(){
   assert.match(multiDtr,/"EMP-001","Alex Reyes","08:30","17:30","08:35","17:45",60,8\.17,5,0\.25,"OT"/);
   assert.match(multiDtr,/"EMP-003","Daniel Tan","07:30","16:30","08:35","17:45",60,8\.17,65,1\.25,"OT"/);
   assert.match(multiDtr,/"EMP-002","Mia Cruz","08:30","17:30","08:35","17:45",60,8\.17,5,0\.25,"Schedule assumed \/ OT"/);
-  // Employee exports only their own rows, both detailed and summary.
-  await switchEmployee();assert.equal(el('shift-settings-panel').classList.contains('hidden'),true);
+  // Employee can see personal attendance, but payroll controls, calculations and CSVs are administrator-only.
+  await switchEmployee();
+  assert.equal(el('shift-settings-panel').classList.contains('hidden'),true);
+  assert.equal(el('nav-payroll').classList.contains('hidden'),true);
+  assert.equal(el('currency-setting').classList.contains('hidden'),true);
+  assert.doesNotMatch(el('metrics').innerHTML,/Hourly rate|₱|salary|payroll/i);
+  assert.doesNotMatch(el('dashboard-intro').textContent,/payroll|salary/i);
+  assert.equal(el('payroll-metrics').innerHTML,'');assert.equal(el('payroll-table').innerHTML,'');
+  assert.equal(el('view-payroll').inert,true);
+  clickNav('payroll');assert.equal(el('crumb').textContent,'Overview');assert.equal(el('view-payroll').classList.contains('hidden'),true);
   await el('department-shift-form').onsubmit({preventDefault(){}});
   assert.equal(JSON.parse(storage.get('timeworks-demo-v1')).people.find(p=>p.id==='demo-admin').shift_start,'09:00');
-  el('export-payroll').onclick();
-  const staffDetail=await exportedBlob.text();
-  assert.match(staffDetail,/"EMP-002"/);assert.doesNotMatch(staffDetail,/"EMP-001"/);
-  el('export-payroll-summary').onclick();
-  const staffCsv=await exportedBlob.text();
-  assert.match(staffCsv,/"EMP-002"/);assert.doesNotMatch(staffCsv,/"EMP-001"/);
-  el('export-dtr').onclick();
-  const staffDtr=await exportedBlob.text();assert.match(staffDtr,/"EMP-002"/);assert.doesNotMatch(staffDtr,/"EMP-001"/);
-  console.log('PASS: employee ID/demo admin login, account-specific encrypted enrollment without passphrase, present today administrator snapshots, role isolation, expiry, required face verification (synthetic model), rejected unverified/mismatched punches, responsive menu and accessible table markup, demo logic, payroll summary and shift-detail CSV, Philippine time-in/out including overnight shifts, blank open time-out, approval-based pay and employee export isolation, DTR exact columns, custom departments, duplicate prevention, rename and schedule preservation, department and individual schedules, schedule-at-Time-In preservation, mixed-schedule DTR, break deductions, lateness, overtime, holiday remarks, and invalid settings.');
+  const priorExport=exportedBlob;
+  for(const id of ['export-payroll','export-payroll-summary','export-dtr'])el(id).onclick();
+  assert.equal(exportedBlob,priorExport);
+  el('pay-from').listeners.input();assert.equal(el('payroll-table').innerHTML,'');
+  clickNav('records');el('export-attendance').onclick();
+  assert.equal(exportedFilename,'timeworks-attendance.csv');const employeeAttendance=await exportedBlob.text();
+  assert.match(employeeAttendance,/"EMP-002"/);assert.doesNotMatch(employeeAttendance,/"EMP-001"|Hourly Rate|Gross PHP|Salary/i);
+  await switchAdmin();assert.equal(el('nav-payroll').classList.contains('hidden'),false);
+  clickNav('payroll');assert.equal(el('crumb').textContent,'Payroll');assert.match(el('payroll-table').innerHTML,/Draft gross pay/);
+  el('export-payroll').onclick();assert.equal(exportedFilename,'timeworks-detailed-payroll.csv');
+  console.log('PASS: employee ID/demo admin login, account-specific encrypted enrollment without passphrase, present today administrator snapshots, role isolation, expiry, required face verification (synthetic model), rejected unverified/mismatched punches, responsive menu and accessible table markup, demo logic, payroll summary and shift-detail CSV, Philippine time-in/out including overnight shifts, blank open time-out, approval-based pay, administrator-only payroll and employee attendance export isolation, DTR exact columns, custom departments, duplicate prevention, rename and schedule preservation, department and individual schedules, schedule-at-Time-In preservation, mixed-schedule DTR, break deductions, lateness, overtime, holiday remarks, and invalid settings.');
 }
 // Cloud authentication contract test with a synthetic Supabase client; no live service or
 // real accounts are accessed. ID alone must never authenticate an unregistered cloud device.
@@ -375,6 +395,11 @@ async function cloudLoginContract(){
         cloudVault.set(signedIn.id,row);return result({enrollment_id:row.enrollment_id});
       }
       if(name==='get_my_face_template')return result(current||null);
+      if(name==='admin_payroll_profiles'||name==='admin_payroll_attendance'){
+        if(signedIn.role!=='admin')return fail('Administrator required');
+        return result(name==='admin_payroll_profiles'&&args.p_offset===0?accounts:[]);
+      }
+      if(name==='record_attendance_punch')return result(true);
       if(name==='list_department_settings')return signedIn.role==='admin'?result([...cloudDepartments.values()]):fail('Administrator required');
       if(name==='save_department_settings'){
         if(signedIn.role!=='admin')return fail('Administrator required');
@@ -402,8 +427,10 @@ async function cloudLoginContract(){
       return fail('Unexpected RPC '+name);
     },
     from:name=>{
-      const q={select(){return q;},eq(){return q;},order(){return q;},maybeSingle:async()=>result(signedIn),
-        range:async()=>result(name==='profiles'?(signedIn?.role==='admin'?accounts:[signedIn]):[]),in:async()=>result([])};
+      let fields='';
+      const safe=p=>Object.fromEntries(Object.entries(p).filter(([key])=>fields.split(',').includes(key)));
+      const q={select(columns){fields=columns;assert.doesNotMatch(columns,/hourly_rate|\*/);return q;},eq(){return q;},order(){return q;},maybeSingle:async()=>result(signedIn?safe(signedIn):null),
+        range:async()=>result(name==='profiles'?(signedIn?.role==='admin'?accounts.map(safe):[safe(signedIn)]):[]),in:async()=>result([])};
       return q;
     }
   };
@@ -423,6 +450,9 @@ async function cloudLoginContract(){
   await el('login-form').listeners.submit({preventDefault(){}});
   assert.equal(el('app').classList.contains('hidden'),false);
   assert.equal(el('profile-name').textContent,'Cloud Employee');
+  assert.equal(el('nav-payroll').classList.contains('hidden'),true);
+  assert.doesNotMatch(el('metrics').innerHTML,/Hourly rate|₱|salary/i);
+  assert.match((await client.rpc('admin_payroll_profiles',{p_offset:0})).error.message,/Administrator required/);
   assert.equal(el('present-panel').classList.contains('hidden'),true);
   clickNav('clock');await enrollSyntheticFace();
   assert.equal(cloudVault.get('cloud-staff').template.length,128);
@@ -440,6 +470,7 @@ async function cloudLoginContract(){
   el('admin-access').onclick();el('auth-email').value='admin@example.test';el('auth-password').value='sample-admin-password';
   await el('login-form').listeners.submit({preventDefault(){}});
   assert.equal(el('app').classList.contains('hidden'),false);assert.equal(el('profile-name').textContent,'Cloud Administrator');
+  assert.equal(el('nav-payroll').classList.contains('hidden'),false);assert.match(el('employees-table').innerHTML,/₱100\.00/);
   clickNav('settings');el('shift-department').value='Operations';el('shift-department').onchange();el('shift-preset').value='warehouse';el('shift-preset').onchange();
   await el('department-shift-form').onsubmit({preventDefault(){}});
   assert.equal(accounts[0].shift_start,'07:30');assert.equal(accounts[0].shift_end,'16:30');
