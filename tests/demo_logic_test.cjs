@@ -33,9 +33,10 @@ class Element {
   reset(){ for(const x of Object.values(this.elements||{})){x.value='';x.checked=false} }
 }
 const elements=Object.fromEntries([...html.matchAll(/id="([^"]+)"/g)].map(m=>[m[1],new Element(m[1])]));
+elements.app.classList.add('hidden');elements.login.classList.add('hidden');
 const fields=['existing_id','user_id','employee_code','full_name','department','hourly_rate','active'];
 elements['employee-form'].elements=Object.fromEntries(fields.map(f=>[f,new Element(f)]));
-assert.doesNotMatch(html,/id="punch-method"|Manual — subject to review/);
+assert.doesNotMatch(html,/id="punch-method"|Manual — subject to review|id="face-passphrase"|id="demo-switch"/);
 elements.camera.readyState=2;elements.camera.videoWidth=640;elements.camera.videoHeight=480;elements.camera.play=async()=>{};
 const views=[...html.matchAll(/id="(view-[^"]+)"/g)].map(m=>elements[m[1]]);
 const nav=[...html.matchAll(/data-view="([^"]+)"/g)].map(m=>{const n=new Element();n.dataset.view=m[1];return n});
@@ -59,21 +60,50 @@ const faceapi={
   detectAllFaces:()=>({withFaceLandmarks:()=>({withFaceDescriptors:async()=>Array.from({length:observedCount},()=>({detection:{box:{x:80,y:60,width:120,height:120}},descriptor:observedVector}))})})
 };
 const navigator={mediaDevices:{getUserMedia:async()=>({getTracks:()=>[{stop(){},addEventListener(){}}]})}};
-const context={document,window:{TIMEWORKS_CONFIG:{},faceapi,matchMedia:()=>compactMedia,scrollTo(){},addEventListener(){}},localStorage,crypto:{randomUUID,subtle:webcrypto.subtle,getRandomValues:arr=>webcrypto.getRandomValues(arr)},navigator,faceapi,setTimeout:()=>0,clearTimeout(){},setInterval:()=>0,confirm:()=>true,Intl,Date,JSON,console,Blob,URL:captureURL,btoa,atob,TextEncoder,TextDecoder};
+// Simulate IndexedDB transaction completion while exercising actual WebCrypto.
+const vaultRows=new Map();
+const indexedDB={open(){
+  const request={};
+  setImmediate(()=>{
+    request.result={objectStoreNames:{contains:()=>true},close(){},transaction(){
+      const tx={objectStore(){
+        function op(result){const req={result};setImmediate(()=>tx.oncomplete?.());return req;}
+        return {get:key=>op(vaultRows.get(key)),put:(value,key)=>{vaultRows.set(key,value);return op(key);},delete:key=>{vaultRows.delete(key);return op(undefined);}};
+      }};return tx;
+    }};
+    request.onsuccess?.();
+  });
+  return request;
+}};
+const context={document,window:{TIMEWORKS_CONFIG:{},indexedDB,faceapi,matchMedia:()=>compactMedia,scrollTo(){},addEventListener(){}},localStorage,crypto:{randomUUID,subtle:webcrypto.subtle,getRandomValues:arr=>webcrypto.getRandomValues(arr)},navigator,faceapi,setTimeout:()=>0,clearTimeout(){},setInterval:()=>0,confirm:()=>true,Intl,Date,JSON,console,Blob,URL:captureURL,btoa,atob,TextEncoder,TextDecoder};
 vm.createContext(context);vm.runInContext(source,context);
 const flush=()=>new Promise(r=>setImmediate(r));
 const el=id=>elements[id];
 function clickNav(view){events.click({target:{closest:s=>s==='[data-go],[data-view]'?{dataset:{view}}:null}})}
-function enterPassphrase(pass='test-password'){el('face-passphrase').value=pass;el('face-passphrase').oninput();}
+async function employeeLogin(code='EMP-002'){
+  el('employee-access').onclick();el('employee-id').value=code;
+  await el('employee-login-form').listeners.submit({preventDefault(){}});
+}
+async function adminLogin(password='TimeWorksDemo!'){
+  el('admin-access').onclick();el('auth-email').value='admin@timeworks.test';el('auth-password').value=password;
+  await el('login-form').listeners.submit({preventDefault(){}});
+}
+async function switchEmployee(code='EMP-002'){await el('signout').onclick();await employeeLogin(code);}
+async function switchAdmin(){await el('signout').onclick();await adminLogin();}
 async function enrollSyntheticFace(){
   el('face-consent').checked=true;el('face-consent').onchange();
   await el('camera-toggle').onclick();
-  enterPassphrase();await el('enroll').onclick();
+  await el('enroll').onclick();
   assert.match(el('face-status').textContent,/Enrolled/);
-  enterPassphrase();
 }
 async function main(){
   await flush();
+  assert.equal(el('app').classList.contains('hidden'),true);assert.equal(el('login').classList.contains('hidden'),false);
+  await employeeLogin('UNKNOWN');assert.match(el('login-error').textContent,/does not match/);
+  await employeeLogin('EMP-001');assert.match(el('login-error').textContent,/does not match/);
+  await adminLogin('incorrect');assert.match(el('login-error').textContent,/Incorrect/);
+  localStorage.setItem('timeworks-face-v1:demo:demo-admin','old-encrypted-template-fixture');
+  await adminLogin();assert.equal(el('face-status').textContent,'Re-enrollment required');
   assert.match(el('welcome').textContent,/Alex/);assert.match(el('metrics').innerHTML,/Active employees/);
   assert.equal(el('present-panel').classList.contains('hidden'),false);
   assert.match(el('present-table').innerHTML,/Time In/);assert.match(el('present-table').innerHTML,/No photo|No employees/);
@@ -101,19 +131,21 @@ async function main(){
   await enrollSyntheticFace();
   assert.equal(JSON.parse(storage.get('timeworks-demo-v1')).photos.length,0);
   assert.equal(el('time-in').disabled,false);
-  enterPassphrase('wrong-password');await el('time-in').onclick();assert.match(el('punch-message').textContent,/Unable to unlock/);
-  enterPassphrase();observedVector=Array(128).fill(0.5);await el('time-in').onclick();assert.match(el('punch-message').textContent,/did not match/);
+  const savedEnrollment=vaultRows.get('timeworks-face-v2:demo:demo-admin');
+  assert.ok(savedEnrollment);assert.equal(savedEnrollment.key.extractable,false);assert.ok(savedEnrollment.payload.byteLength>0);
+  assert.equal(storage.get('timeworks-face-v1:demo:demo-admin'),undefined);
+  observedVector=Array(128).fill(0.5);await el('time-in').onclick();assert.match(el('punch-message').textContent,/did not match/);
   assert.equal(JSON.parse(storage.get('timeworks-demo-v1')).records.length,countBefore);assert.equal(JSON.parse(storage.get('timeworks-demo-v1')).photos.length,0);
-  observedVector=Array(128).fill(0.01);observedCount=2;enterPassphrase();await el('time-in').onclick();assert.match(el('punch-message').textContent,/Exactly one face/);
-  observedCount=1;enterPassphrase();await el('time-in').onclick();assert.match(el('punch-message').textContent,/Time in recorded/);assert.equal(el('time-in').disabled,true);
+  observedVector=Array(128).fill(0.01);observedCount=2;await el('time-in').onclick();assert.match(el('punch-message').textContent,/Exactly one face/);
+  observedCount=1;await el('time-in').onclick();assert.match(el('punch-message').textContent,/Time in recorded/);assert.equal(el('time-in').disabled,true);
   let demo=JSON.parse(storage.get('timeworks-demo-v1'));
   const shift=demo.records.find(r=>r.user_id==='demo-admin'&&!r.time_out);assert.ok(shift);assert.equal(shift.in_method,'local_face');
   assert.equal(demo.photos.length,1);assert.equal(demo.photos[0].attendance_id,shift.id);assert.equal(demo.photos[0].punch,'in');
   assert.match(el('present-table').innerHTML,/data:image\/jpeg;base64,/);assert.match(el('present-table').innerHTML,/Alex Reyes/);
-  assert.equal(el('time-out').disabled,true);
-  enterPassphrase();observedVector=Array(128).fill(.5);await el('time-out').onclick();assert.match(el('punch-message').textContent,/did not match/);
+  assert.equal(el('time-out').disabled,false);
+  observedVector=Array(128).fill(.5);await el('time-out').onclick();assert.match(el('punch-message').textContent,/did not match/);
   assert.equal(JSON.parse(storage.get('timeworks-demo-v1')).records.find(r=>r.id===shift.id).time_out,null);assert.equal(JSON.parse(storage.get('timeworks-demo-v1')).photos.length,1);
-  observedVector=Array(128).fill(.01);enterPassphrase();await el('time-out').onclick();assert.match(el('punch-message').textContent,/Time out recorded/);assert.equal(el('time-out').disabled,true);
+  observedVector=Array(128).fill(.01);await el('time-out').onclick();assert.match(el('punch-message').textContent,/Time out recorded/);assert.equal(el('time-out').disabled,true);
   assert.equal(JSON.parse(storage.get('timeworks-demo-v1')).records.find(r=>r.id===shift.id).out_method,'local_face');
   assert.equal(JSON.parse(storage.get('timeworks-demo-v1')).photos.filter(p=>p.attendance_id===shift.id).length,2);
   assert.match(el('present-table').innerHTML,/data-photo-kind="in"/);assert.match(el('present-table').innerHTML,/data-photo-kind="out"/);
@@ -133,8 +165,9 @@ async function main(){
   await el('employee-form').onsubmit({preventDefault(){},target:el('employee-form')});
   assert.match(el('employees-table').innerHTML,/Logic Test/);
   assert.match(el('payroll-table').innerHTML,/Draft gross pay/);
-  await el('demo-switch').onclick();
+  await switchEmployee();
   assert.equal(el('profile-name').textContent,'Mia Cruz');
+  assert.equal(el('face-status').textContent,'Not enrolled');
   assert.equal(el('present-panel').classList.contains('hidden'),true);assert.equal(el('present-table').innerHTML,'');
   events.click({target:{closest:s=>s==='[data-photo-id]'?{dataset:{photoId:shift.id,photoKind:'in'}}:null}});
   assert.equal(el('snapshot-dialog').open,false);
@@ -148,7 +181,8 @@ async function main(){
   const d=JSON.parse(storage.get('timeworks-demo-v1'));assert.equal(d.people.length,7);
   assert.ok(d.records.find(x=>x.user_id==='demo-staff'&&x.time_out));
   // Payroll CSV regression: completed approved/pending/rejected shifts plus an open shift.
-  await el('demo-switch').onclick();
+  await switchAdmin();
+  assert.match(el('face-status').textContent,/Enrolled/);
   assert.equal(el('present-panel').classList.contains('hidden'),false);
   assert.match(el('present-table').innerHTML,/Mia Cruz/);assert.match(el('present-table').innerHTML,/data-photo-kind="out"/);
   const expired=JSON.parse(storage.get('timeworks-demo-v1'));
@@ -212,7 +246,7 @@ async function main(){
   const nightDtr=await exportedBlob.text();
   assert.match(nightDtr,/"2020-01-15","EMP-002","Mia Cruz","22:00","2020-01-16 06:00","22:00","2020-01-16 06:00",60,7,0,0,"Regular"/);
   // Employee exports only their own rows, both detailed and summary.
-  await el('demo-switch').onclick();el('export-payroll').onclick();
+  await switchEmployee();el('export-payroll').onclick();
   const staffDetail=await exportedBlob.text();
   assert.match(staffDetail,/"EMP-002"/);assert.doesNotMatch(staffDetail,/"EMP-001"/);
   el('export-payroll-summary').onclick();
@@ -220,6 +254,64 @@ async function main(){
   assert.match(staffCsv,/"EMP-002"/);assert.doesNotMatch(staffCsv,/"EMP-001"/);
   el('export-dtr').onclick();
   const staffDtr=await exportedBlob.text();assert.match(staffDtr,/"EMP-002"/);assert.doesNotMatch(staffDtr,/"EMP-001"/);
-  console.log('PASS: present today administrator snapshots, role isolation, expiry, required face verification (synthetic model), rejected unverified/mismatched punches, responsive menu and accessible table markup, demo logic, payroll summary and shift-detail CSV, Philippine time-in/out including overnight shifts, blank open time-out, approval-based pay and employee export isolation, DTR exact columns, break deductions, lateness, overtime, holiday remarks, and invalid settings.');
+  console.log('PASS: employee ID/demo admin login, account-specific encrypted enrollment without passphrase, present today administrator snapshots, role isolation, expiry, required face verification (synthetic model), rejected unverified/mismatched punches, responsive menu and accessible table markup, demo logic, payroll summary and shift-detail CSV, Philippine time-in/out including overnight shifts, blank open time-out, approval-based pay and employee export isolation, DTR exact columns, break deductions, lateness, overtime, holiday remarks, and invalid settings.');
 }
-main().catch(e=>{console.error(e);process.exitCode=1});
+// Cloud authentication contract test with a synthetic Supabase client; no live service or
+// real accounts are accessed. ID alone must never authenticate an unregistered cloud device.
+async function cloudLoginContract(){
+  const accounts=[
+    {id:'cloud-staff',employee_code:'EMP-101',full_name:'Cloud Employee',department:'Operations',hourly_rate:100,active:true,role:'employee',email:'staff@example.test',password:'sample-staff-password'},
+    {id:'cloud-admin',employee_code:'EMP-900',full_name:'Cloud Administrator',department:'Office',hourly_rate:100,active:true,role:'admin',email:'admin@example.test',password:'sample-admin-password'}
+  ];
+  let signedIn=null,onAuth=()=>{};
+  const result=data=>({data,error:null});
+  const client={
+    auth:{
+      getSession:async()=>result({session:signedIn?{user:{id:signedIn.id}}:null}),
+      getUser:async()=>result({user:signedIn?{id:signedIn.id}:null}),
+      onAuthStateChange:fn=>{onAuth=fn;},
+      signInWithPassword:async({email,password})=>{
+        const account=accounts.find(a=>a.email===email&&a.password===password);
+        if(!account)return {error:{message:'Invalid credentials'},data:null};
+        signedIn=account;return result({user:{id:account.id}});
+      },
+      signOut:async()=>{signedIn=null;onAuth('SIGNED_OUT',null);return result(null);}
+    },
+    from:name=>{
+      const q={select(){return q;},eq(){return q;},order(){return q;},maybeSingle:async()=>result(signedIn),
+        range:async()=>result(name==='profiles'?(signedIn?.role==='admin'?accounts:[signedIn]):[]),in:async()=>result([])};
+      return q;
+    }
+  };
+  document.head.append=tag=>setImmediate(()=>tag.onload?.());
+  context.window.TIMEWORKS_CONFIG={SUPABASE_URL:'https://timeworks-test.invalid',SUPABASE_PUBLIC_KEY:'sb_publishable_test_fixture'};
+  context.window.supabase={createClient:()=>client};
+  el('app').classList.add('hidden');el('login').classList.add('hidden');
+  vm.runInContext(source,context);await flush();await flush();
+  await employeeLogin('EMP-101');
+  assert.equal(el('app').classList.contains('hidden'),true);
+  assert.match(el('login-title').textContent,/Register/);
+  el('auth-email').value='admin@example.test';el('auth-password').value='sample-admin-password';
+  await el('login-form').listeners.submit({preventDefault(){}});
+  assert.equal(el('app').classList.contains('hidden'),true);assert.match(el('login-error').textContent,/does not match/);assert.equal(signedIn,null);
+  await employeeLogin('EMP-101');
+  el('auth-email').value='staff@example.test';el('auth-password').value='sample-staff-password';
+  await el('login-form').listeners.submit({preventDefault(){}});
+  assert.equal(el('app').classList.contains('hidden'),false);
+  assert.equal(el('profile-name').textContent,'Cloud Employee');
+  assert.equal(el('present-panel').classList.contains('hidden'),true);
+  await el('signout').onclick();assert.equal(signedIn,null);
+  // A persisted but separately authenticated staff session can reopen only its own ID.
+  signedIn=accounts[0];
+  await employeeLogin('EMP-900');assert.equal(el('app').classList.contains('hidden'),true);assert.match(el('login-error').textContent,/does not match/);
+  await employeeLogin('EMP-101');assert.equal(el('app').classList.contains('hidden'),false);assert.equal(el('profile-name').textContent,'Cloud Employee');
+  await el('signout').onclick();
+  el('admin-access').onclick();el('auth-email').value='staff@example.test';el('auth-password').value='sample-staff-password';
+  await el('login-form').listeners.submit({preventDefault(){}});
+  assert.equal(el('app').classList.contains('hidden'),true);assert.match(el('login-error').textContent,/Administrator account required/);
+  el('admin-access').onclick();el('auth-email').value='admin@example.test';el('auth-password').value='sample-admin-password';
+  await el('login-form').listeners.submit({preventDefault(){}});
+  assert.equal(el('app').classList.contains('hidden'),false);assert.equal(el('profile-name').textContent,'Cloud Administrator');
+  console.log('PASS: mocked cloud login, first-time auth setup, ID bound to authenticated employee, role isolation and separate admin credentials.');
+}
+main().then(cloudLoginContract).catch(e=>{console.error(e);process.exitCode=1});

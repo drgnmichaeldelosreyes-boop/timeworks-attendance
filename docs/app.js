@@ -21,7 +21,7 @@
   const photoURL=s=>photoIsValid(s)?'data:image/jpeg;base64,'+s:'';
   const photoIsFresh=p=>Number.isFinite(Date.parse(p.captured_at))&&Date.parse(p.captured_at)>=Date.now()-PHOTO_TTL_MS;
 
-  const state = {profile:null,people:[],records:[],view:'dashboard',demoRole:'admin',client:null,stream:null,models:null,busy:false,photos:[],photoError:false};
+  const state = {profile:null,people:[],records:[],view:'dashboard',entry:null,loginMode:'employee',pendingCode:'',loginBusy:false,faceEnrolled:false,faceLegacy:false,faceStoreError:false,client:null,stream:null,models:null,busy:false,photos:[],photoError:false};
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const money = n => new Intl.NumberFormat('en-PH',{style:'currency',currency:'PHP',minimumFractionDigits:2}).format(n);
   const dateKey = (d=new Date()) => {
@@ -92,8 +92,9 @@
   async function loadData(){
     state.photos=[];state.photoError=false;
     if(!cloud){
-      const d=getDemo(), id=state.demoRole==='admin'?'demo-admin':'demo-staff';
-      state.profile=d.people.find(p=>p.id===id);
+      const d=getDemo(),id=state.entry?.id;
+      state.profile=d.people.find(p=>p.id===id&&p.active&&p.role===state.entry?.role);
+      if(!state.profile)throw Error('Sign in to an active demo account.');
       state.people=isAdmin()?d.people:[state.profile];
       state.records=(isAdmin()?d.records:d.records.filter(r=>r.user_id===id)).sort((a,b)=>b.time_in.localeCompare(a.time_in));
       if(isAdmin()){const ids=new Set(presentRecords().map(r=>r.id));state.photos=d.photos.filter(p=>ids.has(p.attendance_id));}
@@ -101,7 +102,7 @@
       const user=requireData(await state.client.auth.getUser()).user;
       if(!user)throw Error('Please sign in.');
       state.profile=requireData(await state.client.from('profiles').select('*').eq('id',user.id).maybeSingle());
-      if(!state.profile||!state.profile.active)throw Error('Your account has not been activated. Contact your administrator.');
+      if(!state.profile||!state.profile.active||state.profile.id!==state.entry?.id||state.profile.role!==state.entry?.role)throw Error('Your account is inactive or the session has changed. Sign in again.');
       [state.people,state.records]=await Promise.all([allRows('profiles','employee_code'),allRows('attendance','time_in')]);
       if(isAdmin()){
         const identity=state.profile.id,ids=presentRecords().map(r=>r.id),photos=[];
@@ -241,18 +242,18 @@
     const open=!!openShift(), enabled=state.profile.active, enrolled=hasFace();
     const consent=$('face-consent').checked;
     const cameraReady=!!state.stream&&$('camera').readyState>=2&&consent;
-    const ready=enrolled&&cameraReady&&$('face-passphrase').value.length>=8;
+    const ready=enrolled&&cameraReady;
     $('clock-state').textContent=open?'Clocked in':'Clocked out';
     $('clock-state').className='pill '+(open?'open':'neutral');
     shiftSummary($('current-shift'));
     $('time-in').disabled=open||!enabled||state.busy||!ready;
     $('time-out').disabled=!open||!enabled||state.busy||!ready;
-    $('face-status').textContent=enrolled?'Enrolled on this device':'Not enrolled';
+    $('face-status').textContent=enrolled?'Enrolled on this device':state.faceLegacy?'Re-enrollment required':'Not enrolled';
     $('face-status').className='pill '+(enrolled?'approved':'neutral');
-    $('enroll').disabled=!cameraReady||state.busy||$('face-passphrase').value.length<8;
-    $('clear-face').disabled=!enrolled||state.busy;
-    $('settings-clear-face').disabled=!enrolled||state.busy;
-    $('face-readiness').textContent=state.busy?'Working on face verification…':!consent?'Confirm the face verification notice.':!cameraReady?'Enable the camera.':!enrolled?'Enter a passphrase and enroll your face first.':$('face-passphrase').value.length<8?'Enter your enrollment passphrase.':'Ready to scan. Select Time In or Time Out.';
+    $('enroll').disabled=!cameraReady||state.busy;
+    $('clear-face').disabled=(!enrolled&&!state.faceLegacy)||state.busy;
+    $('settings-clear-face').disabled=(!enrolled&&!state.faceLegacy)||state.busy;
+    $('face-readiness').textContent=state.busy?'Working on face verification…':!consent?'Confirm the face verification notice.':!cameraReady?'Enable the camera.':state.faceStoreError?'Local enrollment storage is unavailable. Allow browser storage and try enrolling again.':!enrolled?'Enroll your face once on this device.':'Ready to scan. Select Time In or Time Out.';
   }
   function render(){
     $('profile-name').textContent=state.profile.full_name;
@@ -260,12 +261,13 @@
     $('profile-avatar').textContent=initials(state.profile.full_name);
     $('connection-label').textContent=cloud?'Cloud connected':'Demo mode';
     $('mode-banner').classList.toggle('hidden',cloud);
-    $('signout-label').textContent=cloud?'Sign out':'Switch demo role';
+    $('signout-label').textContent='Sign out';
     document.querySelectorAll('.admin-only').forEach(x=>x.classList.toggle('hidden',!isAdmin()));
     $('settings-connection').innerHTML='<div class="setting-line"><span>Mode</span><strong>'+ (cloud?'Supabase cloud':'Local demo')+'</strong></div><div class="setting-line"><span>Account</span><strong>'+esc(state.profile.employee_code)+'</strong></div>';
-    renderDashboard(); renderClock(); renderRecords(); if(isAdmin())renderEmployees();renderPayroll();
+    renderDashboard(); renderClock(); renderRecords(); if(isAdmin())renderEmployees();else $('employees-table').innerHTML='';renderPayroll();
   }
   function navigate(view){
+    if(!state.entry||!state.profile)return;
     if(view==='employees'&&!isAdmin())view='dashboard';
     if(view!=='dashboard')closeSnapshot();
     if(view!=='clock')stopCamera();
@@ -280,7 +282,7 @@
     setMenu(false);window.scrollTo({top:0});
     if(wasOpen){const heading=$('view-'+view).querySelector('h1');if(heading){heading.tabIndex=-1;heading.focus({preventScroll:true});}}
   }
-  async function refresh(){try{await loadData();render();toast('Data refreshed.');}catch(e){toast(e.message);}}
+  async function refresh(){if(!state.entry)return;try{await loadData();await refreshEnrollment();render();toast('Data refreshed.');}catch(e){clearEntry();$('login-error').textContent=e.message;}}
   function tick(){
     const value=new Intl.DateTimeFormat('en-PH',{timeZone:TZ,hour:'numeric',minute:'2-digit',second:'2-digit',hour12:true}).format(new Date());
     $('dashboard-clock').textContent=value;$('punch-clock').textContent=value;
@@ -291,40 +293,124 @@
   const script = src => new Promise((resolve,reject)=>{
     const tag=document.createElement('script'); tag.src=src;tag.onload=resolve;tag.onerror=()=>reject(Error('Dependency could not load. Check your internet connection.'));document.head.append(tag);
   });
+  const normalizeCode=value=>String(value??'').trim().toUpperCase();
+  const demoAdminEmail='admin@timeworks.test',demoAdminPass='TimeWorksDemo!';
+  function setLoginMode(mode){
+    state.loginMode=mode;
+    const employee=mode==='employee',admin=mode==='admin';
+    $('employee-login-form').classList.toggle('hidden',!employee);
+    $('login-form').classList.toggle('hidden',employee);
+    $('employee-access').className='btn '+(admin?'outline':'primary');
+    $('admin-access').className='btn '+(admin?'primary':'outline');
+    $('employee-access').setAttribute('aria-pressed',String(!admin));
+    $('admin-access').setAttribute('aria-pressed',String(admin));
+    $('login-title').textContent=employee?'Employee access':admin?'Administrator login':'Register your private device';
+    $('login-intro').textContent=employee?'Enter your Employee ID to open your personal dashboard.':admin?'Sign in with your administrator account.':'First-time secure sign-in for '+state.pendingCode+'. After setup, continue using your ID while the account session is active.';
+    $('demo-login-note').classList.toggle('hidden',cloud);
+    $('demo-login-note').textContent=cloud?'':admin?'Demo administrator: admin@timeworks.test / TimeWorksDemo! (test data only).':'Try Employee ID EMP-002 or EMP-003. This browser-only demo is not real authentication.';
+    $('forget-session').classList.toggle('hidden',!cloud);
+    $('login-error').textContent='';
+    $('auth-password').value='';
+  }
+  function clearEntry(){
+    setMenu(false);closeSnapshot();stopCamera();
+    state.entry=null;state.profile=null;state.people=[];state.records=[];state.photos=[];state.faceEnrolled=false;state.faceLegacy=false;state.faceStoreError=false;
+    $('face-consent').checked=false;
+    ['present-table','present-count','present-photo-note','recent-table','records-table','employees-table','payroll-table','metrics','payroll-metrics','settings-connection','dash-shift','current-shift','welcome','profile-name','profile-role','profile-avatar','punch-message'].forEach(id=>{$(id).innerHTML='';});
+    $('app').classList.add('hidden');$('login').classList.remove('hidden');
+    $('employee-id').value='';$('auth-email').value='';$('auth-password').value='';state.pendingCode='';
+    setLoginMode('employee');
+  }
+  async function cloudProfile(){
+    const user=requireData(await state.client.auth.getUser()).user;
+    if(!user)throw Error('Sign in to this device first.');
+    const profile=requireData(await state.client.from('profiles').select('*').eq('id',user.id).maybeSingle());
+    if(!profile||!profile.active)throw Error('Your account has not been activated. Contact your administrator.');
+    return profile;
+  }
+  function checkEmployee(profile,code){
+    if(!profile?.active||profile.role!=='employee'||normalizeCode(profile.employee_code)!==code)throw Error('Employee ID does not match an active employee account on this device.');
+    return profile;
+  }
+  async function showApp(profile){
+    // No dashboard is shown until the selected identity has passed the relevant login checks.
+    state.entry={id:profile.id,role:profile.role};
+    try{
+      await loadData();await refreshEnrollment();
+      if(state.entry?.id!==profile.id||state.profile?.id!==profile.id)throw Error('Login was cancelled.');
+      $('login').classList.add('hidden');$('app').classList.remove('hidden');render();navigate('dashboard');
+      $('auth-password').value='';
+    }catch(err){clearEntry();throw err;}
+  }
   async function init(){
     $('pay-to').value=dateKey();$('pay-from').value=dateKey().slice(0,7)+'-01';tick();setInterval(tick,1000);
+    $('login').classList.remove('hidden');setLoginMode('employee');
     if(cloud){
-      $('login').classList.remove('hidden');
       try{
         validateConfiguration();
         await script('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.1/dist/umd/supabase.js');
         state.client=window.supabase.createClient(config.SUPABASE_URL,config.SUPABASE_PUBLIC_KEY,{auth:{persistSession:true,autoRefreshToken:true}});
-        const result=await state.client.auth.getSession();
-        if(result.data.session)await showApp();
-        state.client.auth.onAuthStateChange((event)=>{if(event==='SIGNED_OUT'){setMenu(false);closeSnapshot();stopCamera();state.profile=null;state.people=[];state.records=[];state.photos=[];$('present-table').innerHTML='';$('app').classList.add('hidden');$('login').classList.remove('hidden');}});
-      }catch(e){$('login-error').textContent=e.message; if(state.client)await state.client.auth.signOut();}
-    }else{
-      await showApp();
+        state.client.auth.onAuthStateChange((event,session)=>{
+          if(event==='SIGNED_OUT'||(state.entry&&session?.user?.id&&session.user.id!==state.entry.id))clearEntry();
+        });
+      }catch(e){$('login-error').textContent=e.message;}
     }
   }
-  async function showApp(){
-    await loadData();$('login').classList.add('hidden');$('app').classList.remove('hidden');render();navigate('dashboard');
-  }
-  $('login-form').addEventListener('submit',async e=>{
-    e.preventDefault();$('login-error').textContent='';
-    if(!state.client){$('login-error').textContent='Cloud client is unavailable. Reload and check your configuration.';return;}
-    const data=new FormData(e.target),btn=e.target.querySelector('button');btn.disabled=true;
-    try{requireData(await state.client.auth.signInWithPassword({email:data.get('email'),password:data.get('password')}));await showApp();e.target.reset();}
-    catch(err){$('login-error').textContent=err.message;await state.client.auth.signOut();}
-    finally{btn.disabled=false;}
+  $('employee-access').onclick=()=>{if(!state.loginBusy){state.pendingCode='';setLoginMode('employee');}};
+  $('admin-access').onclick=()=>{if(!state.loginBusy){state.pendingCode='';setLoginMode('admin');}};
+  $('employee-login-form').addEventListener('submit',async e=>{
+    e.preventDefault();if(state.loginBusy)return;
+    $('login-error').textContent='';
+    const code=normalizeCode($('employee-id').value);
+    if(!code){$('login-error').textContent='Enter your Employee ID.';return;}
+    state.loginBusy=true;$('employee-login-submit').disabled=true;
+    try{
+      if(!cloud){
+        const profile=getDemo().people.find(p=>p.active&&p.role==='employee'&&normalizeCode(p.employee_code)===code);
+        await showApp(checkEmployee(profile,code));
+      }else{
+        if(!state.client)throw Error('Cloud client is unavailable. Reload and check your configuration.');
+        const session=requireData(await state.client.auth.getSession()).session;
+        if(!session){state.pendingCode=code;setLoginMode('setup');return;}
+        // The ID selects the already-authenticated account; it is never an authentication secret.
+        await showApp(checkEmployee(await cloudProfile(),code));
+      }
+    }catch(err){$('login-error').textContent=err.message;}
+    finally{state.loginBusy=false;$('employee-login-submit').disabled=false;}
   });
-  async function switchDemo(){
-    if(state.busy)return; closeSnapshot();stopCamera();$('face-consent').checked=false;
-    state.demoRole=state.demoRole==='admin'?'employee':'admin';
-    await showApp();toast('Now viewing the '+state.demoRole+' demo account.');
+  $('login-form').addEventListener('submit',async e=>{
+    e.preventDefault();if(state.loginBusy||state.loginMode==='employee')return;
+    $('login-error').textContent='';state.loginBusy=true;$('auth-login-submit').disabled=true;
+    const mode=state.loginMode,code=state.pendingCode,email=$('auth-email').value.trim(),password=$('auth-password').value;
+    let authenticated=false;
+    try{
+      if(!cloud){
+        if(mode!=='admin'||email.toLowerCase()!==demoAdminEmail||password!==demoAdminPass)throw Error('Incorrect demo administrator credentials.');
+        const p=getDemo().people.find(x=>x.id==='demo-admin'&&x.active&&x.role==='admin');
+        if(!p)throw Error('Demo administrator account is unavailable.');
+        await showApp(p);
+      }else{
+        if(!state.client)throw Error('Cloud client is unavailable. Reload and check your configuration.');
+        requireData(await state.client.auth.signInWithPassword({email,password}));authenticated=true;
+        const profile=await cloudProfile();
+        if(mode==='admin'){if(profile.role!=='admin')throw Error('Administrator account required.');await showApp(profile);}
+        else if(mode==='setup')await showApp(checkEmployee(profile,code));
+        else throw Error('Invalid login mode.');
+      }
+    }catch(err){
+      if(cloud&&authenticated){try{await state.client.auth.signOut({scope:'local'});}catch{}clearEntry();}
+      $('login-error').textContent=err.message;
+    }finally{$('auth-password').value='';state.loginBusy=false;$('auth-login-submit').disabled=false;}
+  });
+  async function signOut(){
+    if(state.busy||state.loginBusy)return;
+    state.loginBusy=true;clearEntry();
+    try{if(cloud&&state.client){const {error}=await state.client.auth.signOut({scope:'local'});if(error)throw Error('Sign-out failed.');}}
+    catch{$('login-error').textContent='Sign-out request could not complete. Please try again.';}
+    finally{state.loginBusy=false;}
   }
-  $('signout').onclick=async()=>{setMenu(false);if(!cloud){await switchDemo();return;}stopCamera();$('face-consent').checked=false;const {error}=await state.client.auth.signOut();if(error)toast(error.message);};
-  $('demo-switch').onclick=switchDemo;
+  $('signout').onclick=signOut;
+  $('forget-session').onclick=signOut;
   $('refresh').onclick=refresh;
   $('present-refresh').onclick=()=>{if(isAdmin())refresh();};
   // The mobile drawer uses the same role-filtered navigation as the desktop sidebar.
@@ -492,20 +578,57 @@
   };
 
   // Required browser-side face verification. Only the matched punch crop is saved; templates remain local.
-  const faceKey=()=> 'timeworks-face-v1:'+ (cloud?config.SUPABASE_URL:'demo')+':'+state.profile?.id;
-  function hasFace(){try{return !!localStorage.getItem(faceKey());}catch{return false;}}
+  const accountKey=()=> (cloud?config.SUPABASE_URL:'demo')+':'+state.profile?.id;
+  const faceKey=()=> 'timeworks-face-v2:'+accountKey();
+  const legacyFaceKey=()=> 'timeworks-face-v1:'+accountKey();
+  function hasFace(){return !!state.profile&&state.faceEnrolled;}
   function faceMessage(msg,bad=false){$('face-message').textContent=msg;$('face-message').style.color=bad?'#b23535':'';}
   function punchMessage(msg,bad=false){$('punch-message').textContent=msg;$('punch-message').className='notice'+(bad?' bad':'');}
-  function clearFace(){
-    if(state.busy)return;
-    if(!hasFace()){toast('No enrollment on this device.');return;}
+  // Non-extractable WebCrypto key and encrypted template are scoped to this browser/account.
+  // IndexedDB is not a substitute for authenticated server identity; never use plaintext fallback.
+  function openFaceVault(){
+    return new Promise((resolve,reject)=>{
+      if(!window.indexedDB||!crypto.subtle){reject(Error('Secure device storage is unavailable. Use a supported HTTPS browser.'));return;}
+      const req=window.indexedDB.open('timeworks-face-vault',1);
+      req.onupgradeneeded=()=>{if(!req.result.objectStoreNames.contains('enrollments'))req.result.createObjectStore('enrollments');};
+      req.onsuccess=()=>resolve(req.result);
+      req.onerror=()=>reject(Error('Unable to access local enrollment storage.'));
+      req.onblocked=()=>reject(Error('Close other TimeWorks tabs and retry.'));
+    });
+  }
+  async function vaultOperation(key,mode,operation){
+    const db=await openFaceVault();
+    try{return await new Promise((resolve,reject)=>{
+      const tx=db.transaction('enrollments',mode),store=tx.objectStore('enrollments');
+      const req=operation(store,key);
+      tx.oncomplete=()=>resolve(req.result);
+      tx.onerror=tx.onabort=()=>reject(Error('Unable to read or write local face enrollment.'));
+    });}finally{db.close();}
+  }
+  const vaultRead=key=>vaultOperation(key,'readonly',(store,k)=>store.get(k));
+  const vaultWrite=(key,value)=>vaultOperation(key,'readwrite',(store,k)=>store.put(value,k));
+  const vaultDelete=key=>vaultOperation(key,'readwrite',(store,k)=>store.delete(k));
+  async function refreshEnrollment(){
+    state.faceEnrolled=false;state.faceLegacy=false;state.faceStoreError=false;
+    if(!state.profile)return;
+    const key=faceKey();
+    try{state.faceLegacy=!!localStorage.getItem(legacyFaceKey());}catch{}
+    try{const saved=await vaultRead(key);if(state.profile&&key===faceKey())state.faceEnrolled=!!saved;}
+    catch{if(state.profile&&key===faceKey())state.faceStoreError=true;}
+  }
+  async function clearFace(){
+    if(state.busy||!state.profile)return;
+    if(!hasFace()&&!state.faceLegacy){toast('No enrollment on this device.');return;}
     if(!confirm('Delete your local face enrollment? You must enroll again before clocking in or out.'))return;
-    localStorage.removeItem(faceKey());$('face-passphrase').value='';renderClock();faceMessage('Your face enrollment was deleted.');toast('Enrollment removed.');
+    state.busy=true;renderClock();const key=faceKey(),old=legacyFaceKey();
+    try{await vaultDelete(key);localStorage.removeItem(old);await refreshEnrollment();faceMessage('Your face enrollment was deleted.');toast('Enrollment removed.');}
+    catch(e){faceMessage(e.message,true);}
+    finally{state.busy=false;if(state.profile)renderClock();}
   }
   $('clear-face').onclick=clearFace;$('settings-clear-face').onclick=clearFace;
   function stopCamera(){
     if(state.stream){state.stream.getTracks().forEach(track=>track.stop());state.stream=null;}
-    const video=$('camera');video.srcObject=null;video.parentElement.classList.remove('on');$('camera-placeholder').classList.remove('hidden');$('camera-guide').classList.add('hidden');$('camera-toggle').textContent='Enable camera';$('face-passphrase').value='';
+    const video=$('camera');video.srcObject=null;video.parentElement.classList.remove('on');$('camera-placeholder').classList.remove('hidden');$('camera-guide').classList.add('hidden');$('camera-toggle').textContent='Enable camera';
     if(state.profile)renderClock();
   }
   $('camera-toggle').onclick=async()=>{
@@ -525,7 +648,6 @@
     }catch(e){stopCamera();faceMessage('Camera unavailable: '+e.message,true);}
   };
   $('face-consent').onchange=()=>{if(!$('face-consent').checked){stopCamera();faceMessage('Camera disabled. Contact your administrator if you cannot use face verification.');}else renderClock();};
-  $('face-passphrase').oninput=()=>{if(state.profile)renderClock();};
   ['loadeddata','emptied'].forEach(event=>$('camera').addEventListener(event,()=>{if(state.profile)renderClock();}));
   async function models(){
     if(!state.models)state.models=(async()=>{
@@ -569,42 +691,38 @@
     if(sample.length!==128||!sample.every(Number.isFinite))throw Error('Face scan failed. Try again in good lighting.');
     return {sample,frame,box};
   }
-  const b64=bytes=>btoa(String.fromCharCode(...new Uint8Array(bytes)));
-  const unb64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
-  async function faceCryptoKey(passphrase,salt){
-    if(!crypto.subtle)throw Error('Encryption needs a secure browser context (HTTPS or localhost).');
-    if(passphrase.length<8)throw Error('Enter your enrollment passphrase (at least 8 characters).');
-    const source=await crypto.subtle.importKey('raw',new TextEncoder().encode(passphrase),'PBKDF2',false,['deriveKey']);
-    return crypto.subtle.deriveKey({name:'PBKDF2',salt,iterations:250000,hash:'SHA-256'},source,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+  async function encryptTemplate(desc,account){
+    const key=await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+    const iv=crypto.getRandomValues(new Uint8Array(12));
+    const payload=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:new TextEncoder().encode(account)},key,new TextEncoder().encode(JSON.stringify(desc)));
+    return {version:2,key,iv,payload};
   }
-  async function encryptTemplate(desc,passphrase){
-    const salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12));
-    const key=await faceCryptoKey(passphrase,salt);
-    const payload=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,new TextEncoder().encode(JSON.stringify(desc)));
-    return JSON.stringify({v:1,salt:b64(salt),iv:b64(iv),payload:b64(payload)});
-  }
-  async function decryptTemplate(saved,passphrase){
-    try{const obj=JSON.parse(saved),key=await faceCryptoKey(passphrase,unb64(obj.salt));
-      const data=JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(obj.iv)},key,unb64(obj.payload))));
+  async function decryptTemplate(saved,account){
+    try{
+      const data=JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:saved.iv,additionalData:new TextEncoder().encode(account)},saved.key,saved.payload)));
       if(!Array.isArray(data)||data.length!==128||!data.every(Number.isFinite))throw Error('Invalid template');return data;
-    }catch{throw Error('Unable to unlock the local template. Check the passphrase, or delete and enroll again with supervision.');}
+    }catch{throw Error('Local enrollment cannot be opened. Enroll again with supervision.');}
   }
   $('enroll').onclick=async()=>{
-    if(state.busy)return;
-    if(hasFace()&&!confirm('Replace your existing local face enrollment?'))return;
-    const pass=$('face-passphrase').value;if(pass.length<8){faceMessage('Choose an enrollment passphrase of at least 8 characters.',true);return;}
+    if(state.busy||!state.profile)return;
+    if((hasFace()||state.faceLegacy)&&!confirm('Replace your existing local face enrollment on this device?'))return;
     state.busy=true;renderClock();
-    const key=faceKey();
-    try{const {sample}=await scanFace();const encoded=await encryptTemplate(sample,pass);
-      if(state.view!=='clock'||!state.stream||key!==faceKey()||!$('face-consent').checked)throw Error('Enrollment was cancelled.');
-      localStorage.setItem(key,encoded);faceMessage('Enrollment saved encrypted on this device. It is not a server-verified identity.');toast('Face enrollment saved.');
+    const key=faceKey(),old=legacyFaceKey(),stream=state.stream;
+    try{const {sample}=await scanFace();const encoded=await encryptTemplate(sample,key);
+      if(state.view!=='clock'||!stream||stream!==state.stream||key!==faceKey()||!$('face-consent').checked)throw Error('Enrollment was cancelled.');
+      await vaultWrite(key,encoded);
+      if(state.profile&&key===faceKey()){
+        try{localStorage.removeItem(old);}catch{}
+        state.faceEnrolled=true;state.faceLegacy=false;state.faceStoreError=false;
+        faceMessage('Enrollment saved on this device. No separate passphrase is needed.');toast('Face enrollment saved.');
+      }
     }catch(e){faceMessage(e.message,true);}
-    finally{$('face-passphrase').value='';state.busy=false;renderClock();}
+    finally{state.busy=false;if(state.profile)renderClock();}
   };
   async function verifyFace(){
-    const saved=localStorage.getItem(faceKey());if(!saved)throw Error('Enroll your face on this device first.');
-    const passphrase=$('face-passphrase').value;
-    const reference=await decryptTemplate(saved,passphrase),{sample,frame,box}=await scanFace();
+    const key=faceKey(),saved=await vaultRead(key);
+    if(!saved){state.faceEnrolled=false;throw Error('Enroll your face on this device first.');}
+    const reference=await decryptTemplate(saved,key),{sample,frame,box}=await scanFace();
     const distance=Math.sqrt(sample.reduce((s,x,i)=>s+(x-reference[i])**2,0));
     if(!Number.isFinite(distance)||distance>.5)throw Error('Face comparison did not match. Try again or contact your administrator.');
     const photo=snapshotCrop(frame,box);
@@ -633,7 +751,7 @@
       }
       await loadData();render();punchMessage(action==='in'?'Time in recorded. Have a productive shift!':'Time out recorded. Your completed shift is pending review.');toast('Attendance and snapshot saved.');
     }catch(e){punchMessage(e.message,true);}
-    finally{$('face-passphrase').value='';state.busy=false;if(state.profile)renderClock();}
+    finally{state.busy=false;if(state.profile)renderClock();}
   }
   $('time-in').onclick=()=>punch('in');$('time-out').onclick=()=>punch('out');
   window.addEventListener('pagehide',stopCamera);
