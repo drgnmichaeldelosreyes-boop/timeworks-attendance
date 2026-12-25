@@ -37,7 +37,7 @@ assert.match(deptSql,/revoke all on private\.department_settings from public,ano
 assert.match(deptSql,/auth\.uid\(\) is null or not private\.is_admin\(\)/);
 assert.doesNotMatch(deptSql,/update public\.attendance/);
 const salarySql=fs.readFileSync(path.join(__dirname,'../supabase/admin_payroll_only_upgrade.sql'),'utf8');
-const salaryBlock=sql=>sql.slice(sql.indexOf('-- Salary privacy:'),sql.indexOf('\ncommit;',sql.indexOf('-- Salary privacy:'))).trim();
+const salaryBlock=sql=>sql.slice(sql.indexOf('-- Salary privacy:'),sql.includes('-- Supervisors must approve')?sql.indexOf('-- Supervisors must approve'):sql.indexOf('\ncommit;',sql.indexOf('-- Salary privacy:'))).trim();
 assert.equal(salaryBlock(schema),salaryBlock(salarySql));
 assert.match(salarySql,/revoke select on public\.profiles,public\.attendance from public,anon,authenticated/);
 assert.match(salarySql,/revoke select \(hourly_rate\) on public\.profiles/);
@@ -45,6 +45,12 @@ assert.match(salarySql,/revoke select \(hourly_rate\) on public\.attendance/);
 assert.match(salarySql,/revoke all on function public\.record_punch_with_enrolled_photo\(text,text,text,uuid\)/);
 assert.match(salarySql,/if auth\.uid\(\) is null or not private\.is_admin\(\) then/);
 assert.match(salarySql,/returns boolean language sql security invoker/);
+const supervision=fs.readFileSync(path.join(__dirname,'../supabase/supervised_face_enrollment_upgrade.sql'),'utf8');
+const supervisionBlock=sql=>sql.slice(sql.indexOf('-- Supervisors must approve'),sql.indexOf('\ncommit;',sql.indexOf('-- Supervisors must approve'))).trim();
+assert.equal(supervisionBlock(schema),supervisionBlock(supervision));
+assert.match(supervision,/where user_id=p_user_id and enrollment_id=p_enrollment_id and approved_at is null/);
+assert.match(supervision,/enrollment_id=p_enrollment_id and approved_at is not null/);
+assert.match(supervision,/auth\.uid\(\) is null or not private\.is_admin\(\)/);
 assert.match(html,/id="nav-payroll" data-view="payroll" class="nav admin-only hidden"/);
 
 assert.ok(html.indexOf('id="time-in"')>html.indexOf('id="camera"')&&html.indexOf('id="time-out"')<html.indexOf('class="panel punch-panel"'));
@@ -84,11 +90,22 @@ const document={
 };
 const localStorage={getItem:key=>storage.get(key)??null,setItem:(key,val)=>storage.set(key,val),removeItem:key=>storage.delete(key)};
 // Synthetic numeric vectors only: no real face images or templates in this test.
-let observedVector=Array(128).fill(0.01), observedCount=1;
+let observedVector=Array(128).fill(0.01), observedCount=1, staticFace=false;
+function fixtureLandmarks(){
+  const prompt=staticFace?'':elements['live-challenge'].textContent;
+  const half=prompt.includes('Close both eyes')?.8:3.6;
+  const yaw=prompt.includes('left side')?.27:prompt.includes('right side')?-.27:0;
+  const positions=Array.from({length:68},()=>({x:0,y:0}));
+  for(const [i,x] of [[36,92],[42,152]])[
+    [x,65],[x+6,65-half],[x+18,65-half],[x+24,65],[x+18,65+half],[x+6,65+half]
+  ].forEach(([x,y],j)=>positions[i+j]={x,y});
+  positions[30]={x:134+yaw*60,y:90};
+  return {positions};
+}
 const faceapi={
   nets:Object.fromEntries(['tinyFaceDetector','faceLandmark68Net','faceRecognitionNet'].map(name=>[name,{loadFromUri:async()=>{}}])),
   TinyFaceDetectorOptions:function(){},
-  detectAllFaces:()=>({withFaceLandmarks:()=>({withFaceDescriptors:async()=>Array.from({length:observedCount},()=>({detection:{box:{x:80,y:60,width:120,height:120}},descriptor:observedVector}))})})
+  detectAllFaces:()=>({withFaceLandmarks:()=>({withFaceDescriptors:async()=>Array.from({length:observedCount},()=>({detection:{box:{x:80,y:60,width:120,height:120}},descriptor:observedVector,landmarks:fixtureLandmarks()}))})})
 };
 const navigator={mediaDevices:{getUserMedia:async()=>({getTracks:()=>[{stop(){},addEventListener(){}}]})}};
 // Simulate IndexedDB transaction completion while exercising actual WebCrypto.
@@ -106,7 +123,7 @@ const indexedDB={open(){
   });
   return request;
 }};
-const context={document,window:{TIMEWORKS_CONFIG:{},indexedDB,faceapi,matchMedia:()=>compactMedia,scrollTo(){},addEventListener(){}},localStorage,crypto:{randomUUID,subtle:webcrypto.subtle,getRandomValues:arr=>webcrypto.getRandomValues(arr)},navigator,faceapi,setTimeout:()=>0,clearTimeout(){},setInterval:()=>0,confirm:()=>true,Intl,Date,JSON,console,Blob,URL:captureURL,btoa,atob,TextEncoder,TextDecoder};
+const context={document,window:{TIMEWORKS_CONFIG:{},indexedDB,faceapi,matchMedia:()=>compactMedia,scrollTo(){},addEventListener(){}},localStorage,crypto:{randomUUID,subtle:webcrypto.subtle,getRandomValues:arr=>webcrypto.getRandomValues(arr)},navigator,faceapi,setTimeout:(fn,ms)=>ms===120?setImmediate(fn):0,clearTimeout(){},setInterval:()=>0,confirm:()=>true,Intl,Date,JSON,console,Blob,URL:captureURL,btoa,atob,TextEncoder,TextDecoder};
 vm.createContext(context);vm.runInContext(source,context);
 const flush=()=>new Promise(r=>setImmediate(r));
 const el=id=>elements[id];
@@ -121,11 +138,12 @@ async function adminLogin(password='TimeWorksDemo!'){
 }
 async function switchEmployee(code='EMP-002'){await el('signout').onclick();await employeeLogin(code);}
 async function switchAdmin(){await el('signout').onclick();await adminLogin();}
-async function enrollSyntheticFace(){
+async function enableCamera(){el('face-consent').checked=true;el('face-consent').onchange();await el('camera-toggle').onclick();}
+async function enrollSyntheticFace(pending=false){
   el('face-consent').checked=true;el('face-consent').onchange();
   await el('camera-toggle').onclick();
   await el('enroll').onclick();
-  assert.match(el('face-status').textContent,/Enrolled/);
+  assert.match(el('face-status').textContent,pending?/Awaiting approval/:/Enrolled/);
   assert.equal(el('enroll').classList.contains('hidden'),true);assert.equal(el('enroll').disabled,true);
 }
 async function main(){
@@ -170,7 +188,8 @@ async function main(){
   observedVector=Array(128).fill(0.5);await el('time-in').onclick();assert.match(el('punch-message').textContent,/did not match/);
   assert.equal(JSON.parse(storage.get('timeworks-demo-v1')).records.length,countBefore);assert.equal(JSON.parse(storage.get('timeworks-demo-v1')).photos.length,0);
   observedVector=Array(128).fill(0.01);observedCount=2;await el('time-in').onclick();assert.match(el('punch-message').textContent,/Exactly one face/);
-  observedCount=1;await el('time-in').onclick();assert.match(el('punch-message').textContent,/Time in recorded/);assert.equal(el('time-in').disabled,true);
+  observedCount=1;staticFace=true;await el('time-in').onclick();assert.match(el('punch-message').textContent,/Live face check timed out/);assert.equal(JSON.parse(storage.get('timeworks-demo-v1')).records.length,countBefore);
+  staticFace=false;await el('time-in').onclick();assert.match(el('punch-message').textContent,/Time in recorded/);assert.equal(el('time-in').disabled,true);
   let demo=JSON.parse(storage.get('timeworks-demo-v1'));
   const shift=demo.records.find(r=>r.user_id==='demo-admin'&&!r.time_out);assert.ok(shift);assert.equal(shift.in_method,'local_face');assert.equal(shift.shift_start,'08:30');assert.equal(shift.shift_end,'17:30');assert.equal(shift.break_minutes,60);
   assert.equal(demo.photos.length,1);assert.equal(demo.photos[0].attendance_id,shift.id);assert.equal(demo.photos[0].punch,'in');
@@ -209,7 +228,15 @@ async function main(){
   assert.doesNotMatch(el('records-table').innerHTML,/data-review/);
   clickNav('employees');assert.equal(el('crumb').textContent,'Overview');
   clickNav('clock');assert.equal(el('time-in').disabled,true);assert.equal(el('time-out').disabled,true);
-  await enrollSyntheticFace();
+  await enrollSyntheticFace(true);
+  assert.equal(el('time-out').disabled,true);
+  await el('time-out').onclick();assert.match(el('punch-message').textContent,/Awaiting administrator approval/);
+  const pendingId=vaultRows.get('timeworks-face-v2:demo:demo-staff').enrollmentId;
+  await switchAdmin();clickNav('employees');assert.match(el('employees-table').innerHTML,/Approve face/);
+  events.click({target:{closest:s=>s==='[data-approve-face]'?{dataset:{approveFace:'demo-staff',enrollmentId:pendingId},disabled:false}:null}});
+  for(let i=0;i<15;i++)await flush();
+  assert.equal(vaultRows.get('timeworks-face-v2:demo:demo-staff').approved,true);
+  await switchEmployee();clickNav('clock');await enableCamera();
   await el('time-out').onclick();assert.match(el('punch-message').textContent,/Time out recorded/);
   const d=JSON.parse(storage.get('timeworks-demo-v1'));assert.equal(d.people.length,7);
   assert.ok(d.records.find(x=>x.user_id==='demo-staff'&&x.time_out));
@@ -360,7 +387,7 @@ async function main(){
   await switchAdmin();assert.equal(el('nav-payroll').classList.contains('hidden'),false);
   clickNav('payroll');assert.equal(el('crumb').textContent,'Payroll');assert.match(el('payroll-table').innerHTML,/Draft gross pay/);
   el('export-payroll').onclick();assert.equal(exportedFilename,'timeworks-detailed-payroll.csv');
-  console.log('PASS: employee ID/demo admin login, account-specific encrypted enrollment without passphrase, present today administrator snapshots, role isolation, expiry, required face verification (synthetic model), rejected unverified/mismatched punches, responsive menu and accessible table markup, demo logic, payroll summary and shift-detail CSV, Philippine time-in/out including overnight shifts, blank open time-out, approval-based pay, administrator-only payroll and employee attendance export isolation, DTR exact columns, custom departments, duplicate prevention, rename and schedule preservation, department and individual schedules, schedule-at-Time-In preservation, mixed-schedule DTR, break deductions, lateness, overtime, holiday remarks, and invalid settings.');
+  console.log('PASS: employee ID/demo admin login, account-specific encrypted enrollment without passphrase, present today administrator snapshots, role isolation, expiry, supervised enrollment, randomized motion challenge (synthetic model), rejected static frames, rejected unverified/mismatched punches, responsive menu and accessible table markup, demo logic, payroll summary and shift-detail CSV, Philippine time-in/out including overnight shifts, blank open time-out, approval-based pay, administrator-only payroll and employee attendance export isolation, DTR exact columns, custom departments, duplicate prevention, rename and schedule preservation, department and individual schedules, schedule-at-Time-In preservation, mixed-schedule DTR, break deductions, lateness, overtime, holiday remarks, and invalid settings.');
 }
 // Cloud authentication contract test with a synthetic Supabase client; no live service or
 // real accounts are accessed. ID alone must never authenticate an unregistered cloud device.
@@ -388,18 +415,18 @@ async function cloudLoginContract(){
       const fail=message=>({data:null,error:{message}});
       if(!signedIn)return fail('Authentication required');
       const current=cloudVault.get(signedIn.id);
-      if(name==='face_enrollment_status')return result(current?{enrollment_id:current.enrollment_id}:null);
+      if(name==='face_enrollment_status')return result(current?{enrollment_id:current.enrollment_id,approved:current.approved}:null);
       if(name==='enroll_face_once'){
         if(current)return fail('Already enrolled');
-        const row={user_id:signedIn.id,enrollment_id:randomUUID(),template:args.p_template};
+        const row={user_id:signedIn.id,enrollment_id:randomUUID(),template:args.p_template,approved:signedIn.role==='admin'};
         cloudVault.set(signedIn.id,row);return result({enrollment_id:row.enrollment_id});
       }
-      if(name==='get_my_face_template')return result(current||null);
+      if(name==='get_my_face_template')return result(current?.approved?current:null);
       if(name==='admin_payroll_profiles'||name==='admin_payroll_attendance'){
         if(signedIn.role!=='admin')return fail('Administrator required');
         return result(name==='admin_payroll_profiles'&&args.p_offset===0?accounts:[]);
       }
-      if(name==='record_attendance_punch')return result(true);
+      if(name==='record_attendance_punch')return current?.approved?result(true):fail('Awaiting administrator approval');
       if(name==='list_department_settings')return signedIn.role==='admin'?result([...cloudDepartments.values()]):fail('Administrator required');
       if(name==='save_department_settings'){
         if(signedIn.role!=='admin')return fail('Administrator required');
@@ -418,7 +445,12 @@ async function cloudLoginContract(){
         Object.assign(p,{employee_code:args.p_code,full_name:args.p_name,department:args.p_department,hourly_rate:args.p_rate,active:args.p_active,shift_start:args.p_start,shift_end:args.p_end,break_minutes:args.p_break});return result(p);
       }
 
-      if(name==='list_face_enrollments')return signedIn.role==='admin'?result([...cloudVault.values()].map(({user_id,enrollment_id})=>({user_id,enrollment_id}))):fail('Administrator required');
+      if(name==='list_face_enrollments')return signedIn.role==='admin'?result([...cloudVault.values()].map(({user_id,enrollment_id,approved})=>({user_id,enrollment_id,approved}))):fail('Administrator required');
+      if(name==='approve_face_enrollment'){
+        if(signedIn.role!=='admin')return fail('Administrator required');
+        const row=cloudVault.get(args.p_user_id);if(!row||row.enrollment_id!==args.p_enrollment_id||row.approved)return fail('Enrollment changed');
+        row.approved=true;return result(true);
+      }
       if(name==='reset_face_enrollment'){
         if(signedIn.role!=='admin')return fail('Administrator required');
         if(cloudVault.get(args.p_user_id)?.enrollment_id!==args.p_enrollment_id)return fail('Enrollment changed');
@@ -454,8 +486,12 @@ async function cloudLoginContract(){
   assert.doesNotMatch(el('metrics').innerHTML,/Hourly rate|₱|salary/i);
   assert.match((await client.rpc('admin_payroll_profiles',{p_offset:0})).error.message,/Administrator required/);
   assert.equal(el('present-panel').classList.contains('hidden'),true);
-  clickNav('clock');await enrollSyntheticFace();
+  clickNav('clock');await enrollSyntheticFace(true);
   assert.equal(cloudVault.get('cloud-staff').template.length,128);
+  assert.equal(el('time-in').disabled,true);
+  assert.equal((await client.rpc('get_my_face_template',{})).data,null);
+  assert.match((await client.rpc('record_attendance_punch',{})).error.message,/Awaiting administrator/);
+  assert.match((await client.rpc('approve_face_enrollment',{p_user_id:'cloud-staff',p_enrollment_id:cloudVault.get('cloud-staff').enrollment_id})).error.message,/Administrator required/);
   assert.ok(![...vaultRows.keys()].some(k=>k.includes('cloud-staff')));
   await el('signout').onclick();assert.equal(signedIn,null);
   // A persisted but separately authenticated staff session can reopen only its own ID.
@@ -485,11 +521,13 @@ async function cloudLoginContract(){
   assert.equal(accounts[0].shift_start,'08:30');assert.equal(accounts[0].shift_end,'17:30');
   assert.match(el('employees-table').innerHTML,/Reset face/);
   const id=cloudVault.get('cloud-staff').enrollment_id;
+  events.click({target:{closest:s=>s==='[data-approve-face]'?{dataset:{approveFace:'cloud-staff',enrollmentId:id},disabled:false}:null}});
+  for(let i=0;i<10;i++)await flush();assert.equal(cloudVault.get('cloud-staff').approved,true);
   events.click({target:{closest:s=>s==='[data-reset-face]'?{dataset:{resetFace:'cloud-staff',enrollmentId:id},disabled:false}:null}});
   for(let i=0;i<8;i++)await flush();
   assert.equal(cloudVault.has('cloud-staff'),false);
   await el('signout').onclick();signedIn=accounts[0];await employeeLogin('EMP-101');
   assert.equal(el('enroll').classList.contains('hidden'),false);
-  console.log('PASS: cloud department and shift schedule RPC contract, locked cloud enrollment, cross-device account reuse, administrator-only reset, mocked cloud login, first-time auth setup, ID bound to authenticated employee, role isolation and separate admin credentials.');
+  console.log('PASS: cloud department and shift schedule RPC contract, locked cloud enrollment, cross-device account reuse, administrator-only approval and reset, mocked cloud login, first-time auth setup, ID bound to authenticated employee, role isolation and separate admin credentials.');
 }
 main().then(cloudLoginContract).catch(e=>{console.error(e);process.exitCode=1});

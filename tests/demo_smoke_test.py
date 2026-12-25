@@ -13,10 +13,20 @@ try:
         page = browser.new_page(viewport={'width':1440,'height':900},accept_downloads=True)
         errors=[]
         # Synthetic descriptors and Chromium's fake camera are test-only fixtures.
-        page.add_init_script("""window.faceapi={
+        page.add_init_script("""function fixtureLandmarks(){
+          const prompt=document.getElementById('live-challenge')?.textContent||'';
+          const h=prompt.includes('Close both eyes')?.8:3.6,yaw=prompt.includes('left side')?.27:prompt.includes('right side')?-.27:0;
+          const positions=Array.from({length:68},()=>({x:0,y:0}));
+          for(const [i,x] of [[36,92],[42,152]])[
+            [x,65],[x+6,65-h],[x+18,65-h],[x+24,65],[x+18,65+h],[x+6,65+h]
+          ].forEach(([x,y],j)=>positions[i+j]={x,y});
+          positions[30]={x:134+yaw*60,y:90};
+          return {positions};
+        }
+        window.faceapi={
           nets:Object.fromEntries(['tinyFaceDetector','faceLandmark68Net','faceRecognitionNet'].map(k=>[k,{loadFromUri:async()=>{}}])),
           TinyFaceDetectorOptions:function(){},
-          detectAllFaces:()=>({withFaceLandmarks:()=>({withFaceDescriptors:async()=>[{detection:{box:{x:80,y:60,width:120,height:120}},descriptor:Array(128).fill(0.01)}]})})
+          detectAllFaces:()=>({withFaceLandmarks:()=>({withFaceDescriptors:async()=>[{detection:{box:{x:80,y:60,width:120,height:120}},descriptor:Array(128).fill(0.01),landmarks:fixtureLandmarks()}]})})
         };""")
         def login_admin():
             page.locator('#admin-access').click()
@@ -29,7 +39,7 @@ try:
             page.locator('#employee-id').fill(code)
             page.locator('#employee-login-submit').click()
             expect(page.locator('#app')).to_be_visible()
-        def enroll_face():
+        def enroll_face(pending=False):
             page.locator('#face-consent').check()
             page.locator('#camera-toggle').click()
             expect(page.locator('#camera-toggle')).to_have_text('Disable camera')
@@ -37,7 +47,7 @@ try:
             expect(page.locator('#enroll')).to_be_hidden()
             expect(page.locator('.camera-panel #time-in')).to_be_visible()
             expect(page.locator('.camera-panel #time-out')).to_be_visible()
-            expect(page.locator('#face-status')).to_have_text('Enrolled on this device')
+            expect(page.locator('#face-status')).to_have_text('Awaiting approval' if pending else 'Enrolled on this device')
         page.on('pageerror',lambda e:errors.append(str(e)))
         page.on('dialog',lambda dialog:dialog.accept())
         page.goto('http://127.0.0.1:'+str(server.server_port))
@@ -129,7 +139,18 @@ try:
         expect(page.locator('#records-table [data-review]')).to_have_count(0)
         page.locator('[data-view=clock]').click()
         expect(page.locator('#time-in')).to_be_disabled()
-        enroll_face()
+        enroll_face(pending=True)
+        expect(page.locator('#time-out')).to_be_disabled()
+        page.locator('#signout').click()
+        login_admin()
+        page.locator('[data-view=employees]').click()
+        page.locator('[data-approve-face=demo-staff]').click()
+        expect(page.locator('#toast')).to_contain_text('Face enrollment approved')
+        page.locator('#signout').click()
+        login_employee()
+        page.locator('[data-view=clock]').click()
+        page.locator('#face-consent').check()
+        page.locator('#camera-toggle').click()
         page.locator('#time-out').click()
         expect(page.locator('#punch-message')).to_contain_text('Time out recorded')
         page.reload()

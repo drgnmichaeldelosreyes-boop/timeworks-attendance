@@ -21,7 +21,7 @@
   const photoURL=s=>photoIsValid(s)?'data:image/jpeg;base64,'+s:'';
   const photoIsFresh=p=>Number.isFinite(Date.parse(p.captured_at))&&Date.parse(p.captured_at)>=Date.now()-PHOTO_TTL_MS;
 
-  const state = {profile:null,people:[],records:[],departments:[],departmentError:false,view:'dashboard',entry:null,loginMode:'employee',pendingCode:'',loginBusy:false,faceEnrolled:false,faceLegacy:false,faceStoreError:false,enrollmentId:null,enrollmentList:[],enrollmentListError:false,client:null,stream:null,models:null,busy:false,photos:[],photoError:false};
+  const state = {profile:null,people:[],records:[],departments:[],departmentError:false,view:'dashboard',entry:null,loginMode:'employee',pendingCode:'',loginBusy:false,faceEnrolled:false,facePending:false,faceLegacy:false,faceStoreError:false,enrollmentId:null,enrollmentList:[],enrollmentListError:false,client:null,stream:null,models:null,busy:false,photos:[],photoError:false};
   // Schedules are wall-clock Philippine times, not UTC instants.
   const NEW_DEPARTMENT='__new_department__';
   const PROFILE_FIELDS='id,employee_code,full_name,department,role,active,created_at,updated_at,shift_start,shift_end,break_minutes';
@@ -245,9 +245,10 @@
     const rows=state.people.filter(p=>(p.full_name+' '+p.employee_code+' '+p.department).toLowerCase().includes(q)).sort((a,b)=>a.employee_code.localeCompare(b.employee_code));
     $('employees-table').innerHTML=table(['Employee','Department','Role','Work schedule','Hourly rate','Status','Face enrollment','Action'],rows.map(p=>{
       const enrollment=state.enrollmentList.find(x=>x.user_id===p.id);
-      const face=state.enrollmentListError?'<span class="pill neutral">Unavailable</span>':enrollment?'<span class="pill approved">Enrolled</span>':'<span class="pill neutral">Not enrolled</span>';
+      const face=state.enrollmentListError?'<span class="pill neutral">Unavailable</span>':enrollment?(enrollment.approved?'<span class="pill approved">Enrolled</span>':'<span class="pill pending">Awaiting approval</span>'):'<span class="pill neutral">Not enrolled</span>';
+      const approve=enrollment&&!enrollment.approved&&p.active?'<button class="btn primary small" data-approve-face="'+esc(p.id)+'" data-enrollment-id="'+esc(enrollment.enrollment_id)+'">Approve face</button>':'';
       const reset=enrollment?'<button class="btn outline small" data-reset-face="'+esc(p.id)+'" data-enrollment-id="'+esc(enrollment.enrollment_id)+'">Reset face</button>':'';
-      return [personCell(p),esc(p.department),esc(p.role==='admin'?'Administrator':'Employee'),esc(scheduleLabel(scheduleOf(p))),money(Number(p.hourly_rate)),p.active?'<span class="pill approved">Active</span>':'<span class="pill rejected">Inactive</span>',face,'<div class="actions"><button class="btn outline small" data-edit="'+esc(p.id)+'">Edit</button>'+reset+'</div>'];
+      return [personCell(p),esc(p.department),esc(p.role==='admin'?'Administrator':'Employee'),esc(scheduleLabel(scheduleOf(p))),money(Number(p.hourly_rate)),p.active?'<span class="pill approved">Active</span>':'<span class="pill rejected">Inactive</span>',face,'<div class="actions"><button class="btn outline small" data-edit="'+esc(p.id)+'">Edit</button>'+approve+reset+'</div>'];
     }));
   }
   function payrollRows(){
@@ -288,17 +289,17 @@
     const open=!!openShift(), enabled=state.profile.active, enrolled=hasFace();
     const consent=$('face-consent').checked;
     const cameraReady=!!state.stream&&$('camera').readyState>=2&&consent;
-    const ready=enrolled&&cameraReady&&!state.faceStoreError;
+    const ready=enrolled&&!state.facePending&&cameraReady&&!state.faceStoreError;
     $('clock-state').textContent=open?'Clocked in':'Clocked out';
     $('clock-state').className='pill '+(open?'open':'neutral');
     shiftSummary($('current-shift'));
     $('time-in').disabled=open||!enabled||state.busy||!ready;
     $('time-out').disabled=!open||!enabled||state.busy||!ready;
-    $('face-status').textContent=enrolled?(cloud?'Enrolled':'Enrolled on this device'):state.faceStoreError?'Unavailable':state.faceLegacy?'Re-enrollment required':'Not enrolled';
-    $('face-status').className='pill '+(enrolled?'approved':'neutral');
+    $('face-status').textContent=state.facePending?'Awaiting approval':enrolled?(cloud?'Enrolled':'Enrolled on this device'):state.faceStoreError?'Unavailable':state.faceLegacy?'Re-enrollment required':'Not enrolled';
+    $('face-status').className='pill '+(state.facePending?'pending':enrolled?'approved':'neutral');
     $('enroll').classList.toggle('hidden',enrolled||(cloud&&state.faceStoreError));
     $('enroll').disabled=enrolled||!cameraReady||state.busy||(cloud&&state.faceStoreError);
-    $('face-readiness').textContent=state.busy?'Working on face verification…':state.faceStoreError?'Enrollment service unavailable. Refresh or contact your administrator.':!consent?'Confirm the face verification notice.':!cameraReady?'Enable the camera.':!enrolled?'Enroll your face once.':'Ready to scan. Select Time In or Time Out.';
+    $('face-readiness').textContent=state.busy?'Working on face verification…':state.facePending?'Awaiting administrator approval. Refresh after approval.':state.faceStoreError?'Enrollment service unavailable. Refresh or contact your administrator.':!consent?'Confirm the face verification notice.':!cameraReady?'Enable the camera.':!enrolled?'Enroll your face with your administrator present.':'Ready for a live check. Select Time In or Time Out.';
   }
   function render(){
     $('profile-name').textContent=state.profile.full_name;
@@ -362,8 +363,8 @@
   function clearEntry(){
     setMenu(false);closeSnapshot();stopCamera();
     if($('employee-dialog').open)$('employee-dialog').close();$('employee-form').reset();$('employee-error').textContent='';
-    state.entry=null;state.profile=null;state.people=[];state.records=[];state.photos=[];state.departments=[];state.departmentError=false;state.faceEnrolled=false;state.faceLegacy=false;state.faceStoreError=false;state.enrollmentId=null;state.enrollmentList=[];state.enrollmentListError=false;
-    $('face-consent').checked=false;$('face-message').textContent='Enroll once. An administrator must reset enrolled accounts if needed.';
+    state.entry=null;state.profile=null;state.people=[];state.records=[];state.photos=[];state.departments=[];state.departmentError=false;state.faceEnrolled=false;state.facePending=false;state.faceLegacy=false;state.faceStoreError=false;state.enrollmentId=null;state.enrollmentList=[];state.enrollmentListError=false;
+    $('face-consent').checked=false;$('face-message').textContent='Enroll with your administrator present and wait for approval.';hideChallenge();
     ['present-table','present-count','present-photo-note','recent-table','records-table','employees-table','payroll-table','metrics','payroll-metrics','settings-connection','dash-shift','current-shift','welcome','profile-name','profile-role','profile-avatar','punch-message'].forEach(id=>{$(id).innerHTML='';});
     $('app').classList.add('hidden');$('login').classList.remove('hidden');
     $('employee-id').value='';$('auth-email').value='';$('auth-password').value='';state.pendingCode='';
@@ -483,6 +484,7 @@
   document.addEventListener('click',e=>{
     const photo=e.target.closest('[data-photo-id]');if(photo)showSnapshot(photo.dataset.photoId,photo.dataset.photoKind);
     const go=e.target.closest('[data-go],[data-view]');if(go)navigate(go.dataset.go||go.dataset.view);
+    const approve=e.target.closest('[data-approve-face]');if(approve&&isAdmin())approveEnrollment(approve.dataset.approveFace,approve.dataset.enrollmentId,approve);
     const reset=e.target.closest('[data-reset-face]');if(reset&&isAdmin())resetEnrollment(reset.dataset.resetFace,reset.dataset.enrollmentId,reset);
     const edit=e.target.closest('[data-edit]');if(edit&&isAdmin())employeeDialog(edit.dataset.edit);
     const review=e.target.closest('[data-review]');if(review&&isAdmin())reviewShift(review.dataset.id,review.dataset.review,review);
@@ -745,6 +747,7 @@
   }
   const vaultRead=key=>vaultOperation(key,'readonly',(store,k)=>store.get(k));
   const vaultWrite=(key,value)=>vaultOperation(key,'readwrite',(store,k)=>store.add(value,k));
+  const vaultUpdate=(key,value)=>vaultOperation(key,'readwrite',(store,k)=>store.put(value,k));
   const vaultDelete=key=>vaultOperation(key,'readwrite',(store,k)=>store.delete(k));
   const localEnrollmentId=saved=>saved?.enrollmentId||'existing-local';
   async function refreshEnrollmentList(){
@@ -756,26 +759,42 @@
       if(cloud)rows=requireData(await state.client.rpc('list_face_enrollments'))||[];
       else rows=(await Promise.all(state.people.map(async p=>{
         const saved=await vaultRead(demoFaceKey(p.id));
-        return saved?{user_id:p.id,enrollment_id:localEnrollmentId(saved)}:null;
+        return saved?{user_id:p.id,enrollment_id:localEnrollmentId(saved),approved:saved.approved===true||p.role==='admin'}:null;
       }))).filter(Boolean);
       if(isAdmin()&&state.profile.id===identity)state.enrollmentList=rows;
     }catch{if(isAdmin()&&state.profile.id===identity)state.enrollmentListError=true;}
   }
   async function refreshEnrollment(){
-    state.faceEnrolled=false;state.faceLegacy=false;state.faceStoreError=false;state.enrollmentId=null;
+    state.faceEnrolled=false;state.facePending=false;state.faceLegacy=false;state.faceStoreError=false;state.enrollmentId=null;
     if(!state.profile)return;
     const key=faceKey(),identity=state.profile.id;
     try{
       if(cloud){
         const enrolled=requireData(await state.client.rpc('face_enrollment_status'));
-        if(state.profile?.id===identity){state.enrollmentId=enrolled?.enrollment_id||null;state.faceEnrolled=!!state.enrollmentId;}
+        if(state.profile?.id===identity){state.enrollmentId=enrolled?.enrollment_id||null;state.faceEnrolled=!!state.enrollmentId;state.facePending=state.faceEnrolled&&enrolled.approved!==true;}
       }else{
         try{state.faceLegacy=!!localStorage.getItem(legacyFaceKey());}catch{}
         const saved=await vaultRead(key);
-        if(state.profile?.id===identity){state.faceEnrolled=!!saved;state.enrollmentId=saved?localEnrollmentId(saved):null;}
+        if(state.profile?.id===identity){state.faceEnrolled=!!saved;state.enrollmentId=saved?localEnrollmentId(saved):null;state.facePending=!!saved&&saved.approved!==true&&!isAdmin();}
       }
     }catch{if(state.profile?.id===identity)state.faceStoreError=true;}
     await refreshEnrollmentList();
+  }
+  async function approveEnrollment(id,enrollmentId,btn){
+    if(!isAdmin()||state.busy)return;
+    const target=state.people.find(p=>p.id===id),pending=state.enrollmentList.find(p=>p.user_id===id&&p.enrollment_id===enrollmentId&&!p.approved);
+    if(!target?.active||!pending){toast('Refresh the employee directory first.');return;}
+    if(!confirm('Approve face enrollment for '+target.full_name+' ('+target.employee_code+')? Confirm only if you personally verified their identity and supervised this exact enrollment. Otherwise reset it and supervise a new enrollment.'))return;
+    if(btn)btn.disabled=true;
+    try{
+      if(cloud)requireData(await state.client.rpc('approve_face_enrollment',{p_user_id:id,p_enrollment_id:enrollmentId}));
+      else{
+        const key=demoFaceKey(id),saved=await vaultRead(key);
+        if(!saved||localEnrollmentId(saved)!==enrollmentId||saved.approved===true)throw Error('Enrollment changed. Refresh first.');
+        await vaultUpdate(key,{...saved,approved:true,approvedBy:state.profile.id,approvedAt:new Date().toISOString()});
+      }
+      await refreshEnrollment();if(isAdmin()){render();toast('Face enrollment approved for '+target.full_name+'.');}
+    }catch(e){toast(e.message);}finally{if(btn)btn.disabled=false;}
   }
   async function resetEnrollment(id,enrollmentId,btn){
     if(!isAdmin()||state.busy)return;
@@ -787,7 +806,7 @@
       if(cloud)requireData(await state.client.rpc('reset_face_enrollment',{p_user_id:id,p_enrollment_id:enrollmentId}));
       else{
         const key=demoFaceKey(id),saved=await vaultRead(key);
-        if(!saved||localEnrollmentId(saved)!==enrollmentId)throw Error('Enrollment changed. Refresh first.');
+        if(!saved||localEnrollmentId(saved)!==enrollmentId||(!isAdmin()&&saved.approved!==true))throw Error('Enrollment changed or awaiting approval. Refresh first.');
         await vaultDelete(key);try{localStorage.removeItem('timeworks-face-v1:demo:'+id);}catch{}
       }
       await refreshEnrollment();
@@ -796,6 +815,7 @@
     finally{if(btn)btn.disabled=false;}
   }
   function stopCamera(){
+    hideChallenge();
     if(state.stream){state.stream.getTracks().forEach(track=>track.stop());state.stream=null;}
     const video=$('camera');video.srcObject=null;video.parentElement.classList.remove('on');$('camera-placeholder').classList.remove('hidden');$('camera-guide').classList.add('hidden');$('camera-toggle').textContent='Enable camera';
     if(state.profile)renderClock();
@@ -858,7 +878,65 @@
     if(box.width<90)throw Error('Move closer to the camera and try again.');
     const sample=Array.from(detections[0].descriptor);
     if(sample.length!==128||!sample.every(Number.isFinite))throw Error('Face scan failed. Try again in good lighting.');
-    return {sample,frame,box};
+    return {sample,frame,box,landmarks:detections[0].landmarks};
+  }
+  // Basic active motion challenge. It is deliberately not called certified liveness:
+  // browser-side landmarks and descriptors can be spoofed or bypassed.
+  const pointDistance=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+  function motionMetrics(landmarks){
+    const points=landmarks?.positions;
+    if(!points||points.length!==68||!points.every(p=>Number.isFinite(p.x)&&Number.isFinite(p.y)))throw Error('Face landmarks unavailable. Try again in good lighting.');
+    const eye=(i)=>{
+      const width=pointDistance(points[i],points[i+3]);
+      return width>1?(pointDistance(points[i+1],points[i+5])+pointDistance(points[i+2],points[i+4]))/(2*width):NaN;
+    };
+    const left=(points[36].x+points[39].x)/2,right=(points[42].x+points[45].x)/2,span=right-left;
+    const ear=(eye(36)+eye(42))/2,yaw=(points[30].x-(left+right)/2)/span;
+    if(span<15||!Number.isFinite(ear)||!Number.isFinite(yaw))throw Error('Position your face straight in the camera and try again.');
+    return {ear,yaw};
+  }
+  function showChallenge(text){$('live-challenge').textContent=text;$('live-challenge').classList.remove('hidden');}
+  function hideChallenge(){$('live-challenge').textContent='';$('live-challenge').classList.add('hidden');}
+  function requireMatch(sample,reference){
+    const distance=Math.sqrt(sample.reduce((s,x,i)=>s+(x-reference[i])**2,0));
+    if(!Number.isFinite(distance)||distance>.5)throw Error('Face comparison did not match. Try again or contact your administrator.');
+  }
+  async function runLiveChallenge(reference=null){
+    const identity=state.profile?.id,stream=state.stream;
+    const check=()=>{if(!state.profile||state.profile.id!==identity||state.view!=='clock'||!stream||state.stream!==stream||!$('face-consent').checked||$('camera').readyState<2)throw Error('Live face check cancelled.');};
+    const pause=()=>new Promise(resolve=>setTimeout(resolve,120));
+    showChallenge('Look straight at the camera with both eyes open.');
+    check();const initial=await scanFace();check();
+    if(reference)requireMatch(initial.sample,reference);
+    const enrolled=reference||initial.sample,base=motionMetrics(initial.landmarks);
+    if(base.ear<.16||Math.abs(base.yaw)>.36)throw Error('Start with both eyes open and face straight toward the camera.');
+    const random=crypto.getRandomValues(new Uint8Array(2)),dir=random[0]%2===0?1:-1;
+    // Preview is mirrored, so positive sensor x corresponds to preview left.
+    const turn=dir===1?'left':'right';
+    const steps=random[1]%2===0?['eyes','turn']:['turn','eyes'];
+    let latest=initial;
+    async function waitFor(prompt,predicate){
+      showChallenge(prompt);
+      const deadline=Date.now()+15000;
+      let consecutive=0;
+      for(let attempt=0;attempt<80&&Date.now()<deadline;attempt++){
+        await pause();check();
+        const frame=await scanFace();check();
+        requireMatch(frame.sample,enrolled);requireMatch(frame.sample,initial.sample);
+        const motion=motionMetrics(frame.landmarks);
+        consecutive=predicate(motion)?consecutive+1:0;
+        if(consecutive>=2){latest=frame;return;}
+      }
+      throw Error('Live face check timed out. Follow each movement and retry.');
+    }
+    for(let i=0;i<steps.length;i++){
+      const step=steps[i],prefix='Step '+(i+1)+' of 2 — ';
+      if(step==='eyes')await waitFor(prefix+'Close both eyes and hold until instructed.',m=>m.ear<Math.min(.17,base.ear*.65)&&Math.abs(m.yaw-base.yaw)<.18);
+      else await waitFor(prefix+'Gently turn your nose toward the '+turn+' side of the preview and hold.',m=>dir*(m.yaw-base.yaw)>.19&&m.ear>=Math.max(.15,base.ear*.72));
+      await waitFor('Return to looking straight at the camera with both eyes open.',m=>Math.abs(m.yaw-base.yaw)<.1&&m.ear>=Math.max(.15,base.ear*.78));
+    }
+    showChallenge('Motion check completed.');
+    return latest;
   }
   async function encryptTemplate(desc,account){
     const key=await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']);
@@ -881,7 +959,7 @@
     try{
       // An earlier demo enrollment is locked too, even if the UI is stale.
       if(!cloud&&await vaultRead(key))throw Error('Already enrolled. Contact your administrator for a reset.');
-      const {sample}=await scanFace();
+      const {sample}=await runLiveChallenge();
       if(state.view!=='clock'||!stream||stream!==state.stream||state.profile?.id!==identity||!$('face-consent').checked)throw Error('Enrollment was cancelled.');
       if(cloud){
         const saved=requireData(await state.client.rpc('enroll_face_once',{p_template:sample}));
@@ -889,34 +967,33 @@
         // Previous local-only enrollments are superseded by the new cloud enrollment.
         try{await vaultDelete(key);localStorage.removeItem(old);}catch{}
       }else{
-        const encoded=await encryptTemplate(sample,key);encoded.enrollmentId=crypto.randomUUID();
+        const encoded=await encryptTemplate(sample,key);encoded.enrollmentId=crypto.randomUUID();encoded.approved=isAdmin();
         await vaultWrite(key,encoded);try{localStorage.removeItem(old);}catch{}
       }
       if(state.profile?.id===identity){
         await refreshEnrollment();
         if(isAdmin())renderEmployees();
-        faceMessage('Enrollment saved and locked. Only an administrator can reset it.');toast('Face enrollment saved.');
+        faceMessage(state.facePending?'Enrollment saved. Wait for your administrator to approve it after supervising your identity.':'Enrollment saved and locked. Only an administrator can reset it.');toast(state.facePending?'Face enrollment submitted for approval.':'Face enrollment saved.');
       }
     }catch(e){faceMessage(e.message,true);if(state.profile?.id===identity)await refreshEnrollment();}
-    finally{state.busy=false;if(state.profile)renderClock();}
+    finally{hideChallenge();state.busy=false;if(state.profile)renderClock();}
   };
   async function verifyFace(){
     let reference,enrollmentId;
     if(cloud){
       const saved=requireData(await state.client.rpc('get_my_face_template'));
-      if(!saved?.enrollment_id){state.faceEnrolled=false;state.enrollmentId=null;throw Error('Face enrollment has been reset or is missing. Enroll again.');}
+      if(!saved?.enrollment_id){await refreshEnrollment();throw Error(state.facePending?'Awaiting administrator approval. Refresh after approval.':'Face enrollment has been reset or is missing. Enroll again.');}
       reference=saved.template;enrollmentId=saved.enrollment_id;
       if(!Array.isArray(reference)||reference.length!==128||!reference.every(Number.isFinite))throw Error('Cloud face enrollment could not be read. Contact your administrator.');
     }else{
       const key=faceKey(),saved=await vaultRead(key);
       if(!saved){state.faceEnrolled=false;state.enrollmentId=null;throw Error('Enroll your face on this device first.');}
+      if(saved.approved!==true&&!isAdmin())throw Error('Awaiting administrator approval. Refresh after approval.');
       reference=await decryptTemplate(saved,key);enrollmentId=localEnrollmentId(saved);
     }
-    const {sample,frame,box}=await scanFace();
-    const distance=Math.sqrt(sample.reduce((s,x,i)=>s+(x-reference[i])**2,0));
-    if(!Number.isFinite(distance)||distance>.5)throw Error('Face comparison did not match. Try again or contact your administrator.');
+    const {frame,box}=await runLiveChallenge(reference);
     const photo=snapshotCrop(frame,box);
-    faceMessage('Local face comparison matched. Saving attendance snapshot.');return {photo,enrollmentId};
+    faceMessage('Face and motion check matched. Saving attendance snapshot.');return {photo,enrollmentId};
   }
   async function punch(action){
     if(state.busy)return;
@@ -926,13 +1003,14 @@
     state.busy=true;renderClock();$('punch-message').classList.add('hidden');
     const identity=state.profile.id,stream=state.stream;
     try{
-      if(!hasFace())throw Error('Enroll your face on this device first.');
+      if(!hasFace())throw Error('Enroll your face first.');
+      if(state.facePending)throw Error('Awaiting administrator approval. Refresh after approval.');
       if(!stream||!$('face-consent').checked||$('camera').readyState<2)throw Error('Enable the camera and confirm the face verification notice.');
       const {photo,enrollmentId}=await verifyFace();
       if(state.profile?.id!==identity||!state.profile.active||state.view!=='clock'||state.stream!==stream||!$('face-consent').checked||$('camera').readyState<2)throw Error('Punch cancelled.');
       if(cloud){requireData(await state.client.rpc('record_attendance_punch',{p_action:action,p_method:method,p_photo_b64:photo,p_enrollment_id:enrollmentId}));}
       else{
-        const saved=await vaultRead(faceKey());if(!saved||localEnrollmentId(saved)!==enrollmentId)throw Error('Enrollment changed. Refresh first.');
+        const saved=await vaultRead(faceKey());if(!saved||localEnrollmentId(saved)!==enrollmentId||(!isAdmin()&&saved.approved!==true))throw Error('Enrollment changed or awaiting approval. Refresh first.');
         const d=getDemo(),active=d.records.find(r=>r.user_id===identity&&!r.time_out);
         const stamp=new Date().toISOString();let record;
         if(action==='in'){if(active)throw Error('You already have an open shift.');record={id:crypto.randomUUID(),user_id:identity,time_in:stamp,time_out:null,status:'pending',hourly_rate:d.people.find(p=>p.id===identity).hourly_rate,...scheduleOf(d.people.find(p=>p.id===identity)),in_method:method};d.records.unshift(record);}
@@ -942,7 +1020,7 @@
       }
       await loadData();render();punchMessage(action==='in'?'Time in recorded. Have a productive shift!':'Time out recorded. Your completed shift is pending review.');toast('Attendance and snapshot saved.');
     }catch(e){punchMessage(e.message,true);}
-    finally{state.busy=false;if(state.profile)renderClock();}
+    finally{hideChallenge();state.busy=false;if(state.profile)renderClock();}
   }
   $('time-in').onclick=()=>punch('in');$('time-out').onclick=()=>punch('out');
   window.addEventListener('pagehide',stopCamera);
