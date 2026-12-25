@@ -36,7 +36,7 @@
   const statusPill = r => '<span class="pill '+esc(status(r))+'">'+esc(statusText(status(r)))+'</span>';
   const personCell = p => '<div class="person"><span class="avatar">'+esc(initials(p.full_name))+'</span><div><b>'+esc(p.full_name)+'</b><small>'+esc(p.employee_code)+'</small></div></div>';
   const table = (headers,rows) => rows.length
-    ? '<table><thead><tr>'+headers.map(h=>'<th>'+esc(h)+'</th>').join('')+'</tr></thead><tbody>'+rows.map(row=>'<tr>'+row.map(c=>'<td>'+c+'</td>').join('')+'</tr>').join('')+'</tbody></table>'
+    ? '<table role="table"><thead role="rowgroup"><tr role="row">'+headers.map(h=>'<th scope="col" role="columnheader">'+esc(h)+'</th>').join('')+'</tr></thead><tbody role="rowgroup">'+rows.map(row=>'<tr role="row">'+row.map((c,i)=>'<td role="cell" data-label="'+esc(headers[i])+'"><span class="mobile-cell-label" aria-hidden="true">'+esc(headers[i])+'</span><div class="cell-value">'+c+'</div></td>').join('')+'</tr>').join('')+'</tbody></table>'
     : '<div class="empty">No records match the current filters.</div>';
   function toast(msg) {
     $('toast').textContent=msg; $('toast').classList.remove('hidden');
@@ -198,9 +198,14 @@
     if(view!=='clock')stopCamera();
     state.view=view;
     document.querySelectorAll('.view').forEach(el=>el.classList.toggle('hidden',el.id!=='view-'+view));
-    document.querySelectorAll('[data-view]').forEach(el=>el.classList.toggle('active',el.dataset.view===view));
+    document.querySelectorAll('[data-view]').forEach(el=>{
+      const active=el.dataset.view===view;el.classList.toggle('active',active);
+      if(active)el.setAttribute('aria-current','page');else el.removeAttribute('aria-current');
+    });
     $('crumb').textContent=({dashboard:'Overview',clock:'Time clock',records:'Attendance',employees:'Employees',payroll:'Payroll',settings:'Settings'})[view];
-    document.querySelector('.sidebar').classList.remove('reveal'); window.scrollTo({top:0});
+    const wasOpen=$('sidebar').classList.contains('reveal');
+    setMenu(false);window.scrollTo({top:0});
+    if(wasOpen){const heading=$('view-'+view).querySelector('h1');if(heading){heading.tabIndex=-1;heading.focus({preventScroll:true});}}
   }
   async function refresh(){try{await loadData();render();toast('Data refreshed.');}catch(e){toast(e.message);}}
   function tick(){
@@ -223,7 +228,7 @@
         state.client=window.supabase.createClient(config.SUPABASE_URL,config.SUPABASE_PUBLIC_KEY,{auth:{persistSession:true,autoRefreshToken:true}});
         const result=await state.client.auth.getSession();
         if(result.data.session)await showApp();
-        state.client.auth.onAuthStateChange((event)=>{if(event==='SIGNED_OUT'){stopCamera();state.profile=null;state.people=[];state.records=[];$('app').classList.add('hidden');$('login').classList.remove('hidden');}});
+        state.client.auth.onAuthStateChange((event)=>{if(event==='SIGNED_OUT'){setMenu(false);stopCamera();state.profile=null;state.people=[];state.records=[];$('app').classList.add('hidden');$('login').classList.remove('hidden');}});
       }catch(e){$('login-error').textContent=e.message; if(state.client)await state.client.auth.signOut();}
     }else{
       await showApp();
@@ -245,10 +250,28 @@
     state.demoRole=state.demoRole==='admin'?'employee':'admin';
     await showApp();toast('Now viewing the '+state.demoRole+' demo account.');
   }
-  $('signout').onclick=async()=>{if(!cloud){await switchDemo();return;}stopCamera();$('face-consent').checked=false;const {error}=await state.client.auth.signOut();if(error)toast(error.message);};
+  $('signout').onclick=async()=>{setMenu(false);if(!cloud){await switchDemo();return;}stopCamera();$('face-consent').checked=false;const {error}=await state.client.auth.signOut();if(error)toast(error.message);};
   $('demo-switch').onclick=switchDemo;
   $('refresh').onclick=refresh;
-  $('menu-toggle').onclick=()=>document.querySelector('.sidebar').classList.toggle('reveal');
+  // The mobile drawer uses the same role-filtered navigation as the desktop sidebar.
+  const compactMenu=window.matchMedia('(max-width: 850px)');
+  function setMenu(open,restoreFocus=false){
+    const visible=!!open&&compactMenu.matches;
+    $('sidebar').classList.toggle('reveal',visible);
+    $('menu-backdrop').classList.toggle('hidden',!visible);
+    $('menu-toggle').setAttribute('aria-expanded',String(visible));
+    $('main-content').inert=visible;
+    document.body.classList.toggle('menu-open',visible);
+    if(visible)$('menu-close').focus();
+    else if(restoreFocus&&compactMenu.matches)$('menu-toggle').focus();
+  }
+  $('menu-toggle').onclick=()=>setMenu(true);
+  $('menu-close').onclick=()=>setMenu(false,true);
+  $('menu-backdrop').onclick=()=>setMenu(false,true);
+  document.addEventListener('keydown',e=>{
+    if(e.key==='Escape'&&$('sidebar').classList.contains('reveal')){e.preventDefault();setMenu(false,true);}
+  });
+  compactMenu.addEventListener('change',()=>setMenu(false));
   document.addEventListener('click',e=>{
     const go=e.target.closest('[data-go],[data-view]');if(go)navigate(go.dataset.go||go.dataset.view);
     const edit=e.target.closest('[data-edit]');if(edit&&isAdmin())employeeDialog(edit.dataset.edit);

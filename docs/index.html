@@ -6,9 +6,9 @@
   <meta name="color-scheme" content="light">
   <meta name="referrer" content="no-referrer">
   <title>TimeWorks | Attendance & Payroll</title>
-  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="styles.css?v=20261225-responsive">
   <script defer src="config.js"></script>
-  <script defer src="app.js?v=20261225-dtr"></script>
+  <script defer src="app.js?v=20261225-responsive"></script>
 </head>
 <body>
 <div id="login" class="login-wrap hidden">
@@ -20,8 +20,9 @@
   </section>
 </div>
 <div id="app" class="shell hidden">
-  <aside class="sidebar">
-    <div class="brand"><span class="brand-icon">T</span><div>TimeWorks<small>WORKFORCE MANAGEMENT</small></div></div>
+  <div id="menu-backdrop" class="menu-backdrop hidden" aria-hidden="true"></div>
+  <aside class="sidebar" id="sidebar" aria-label="Workspace menu">
+    <div class="sidebar-heading"><div class="brand"><span class="brand-icon">T</span><div>TimeWorks<small>WORKFORCE MANAGEMENT</small></div></div><button id="menu-close" class="icon-btn mobile-only" type="button" aria-label="Close menu">×</button></div>
     <div class="workspace"><span class="workspace-logo">TW</span><div><b>Workforce</b><small>Philippine operations</small></div></div>
     <nav id="nav" aria-label="Main navigation">
       <button data-view="dashboard" class="nav active"><span>▦</span> Overview</button>
@@ -33,8 +34,8 @@
     </nav>
     <div class="sidebar-bottom"><div class="mode-indicator"><i></i><span id="connection-label">Demo mode</span></div><div class="user-mini"><div class="avatar" id="profile-avatar">AD</div><div><b id="profile-name">Administrator</b><small id="profile-role">Administrator</small></div></div><button id="signout" class="nav signout"><span>↪</span> <span id="signout-label">Sign out</span></button></div>
   </aside>
-  <main>
-    <header class="topbar"><button id="menu-toggle" class="icon-btn mobile-only" aria-label="Toggle menu">☰</button><div class="breadcrumb">Workspace <span>/</span> <b id="crumb">Overview</b></div><div class="top-right"><span id="today-header"></span><button id="refresh" class="icon-btn" aria-label="Refresh data" title="Refresh data">↻</button></div></header>
+  <main id="main-content">
+    <header class="topbar"><button id="menu-toggle" class="icon-btn mobile-only" aria-label="Open menu" aria-controls="sidebar" aria-expanded="false">☰</button><div class="breadcrumb"><span class="breadcrumb-prefix">Workspace</span> <span class="breadcrumb-sep">/</span> <b id="crumb">Overview</b></div><div class="top-right"><span id="today-header"></span><button id="refresh" class="icon-btn" aria-label="Refresh data" title="Refresh data">↻</button></div></header>
     <div class="content">
       <div id="mode-banner" class="banner hidden"><b>Demo workspace</b><span>Sample data only. Changes stay in this browser.</span><button id="demo-switch" class="btn small outline">Switch role</button></div>
       <section id="view-dashboard" class="view">
@@ -44,36 +45,36 @@
           <section class="panel activity-panel"><div class="panel-head"><div><h2>Attendance activity</h2><p>Completed shifts over the last seven days</p></div><span class="pill neutral">7 days</span></div><div id="activity-chart" class="chart"></div></section>
           <section class="panel clock-panel"><div class="panel-head"><h2>Today's time clock</h2><span class="live"><i></i> Live</span></div><div class="big-clock" id="dashboard-clock"></div><span class="muted clock-date"></span><div id="dash-shift" class="shift-summary"></div><button class="btn primary full" data-go="clock">Go to time clock</button></section>
         </div>
-        <section class="panel"><div class="panel-head"><div><h2>Recent attendance</h2><p>Latest time-in and time-out records</p></div><button class="btn outline small" data-go="records">View all records ↗</button></div><div id="recent-table" class="table-wrap"></div></section>
+        <section class="panel"><div class="panel-head"><div><h2>Recent attendance</h2><p>Latest time-in and time-out records</p></div><button class="btn outline small" data-go="records">View all records ↗</button></div><div id="recent-table" class="table-wrap" role="region" aria-label="Recent attendance" tabindex="0"></div></section>
       </section>
       <section id="view-clock" class="view hidden">
         <div class="heading"><div><div class="eyebrow">ATTENDANCE</div><h1>Time clock</h1><p>Record your shift using your authenticated account.</p></div><span id="clock-state" class="pill neutral"></span></div>
         <div class="clock-layout">
+          <section class="panel punch-panel"><div class="panel-head"><h2>Record attendance</h2><span class="pill neutral">Asia/Manila</span></div><div class="big-clock" id="punch-clock"></div><span class="muted clock-date"></span><div id="current-shift" class="shift-summary"></div><label>Verification method<select id="punch-method"><option value="manual">Manual — subject to review</option><option value="local_face">Face verification — this device</option></select></label><div class="punch-actions"><button id="time-in" class="btn success">↘ Time in</button><button id="time-out" class="btn primary">↗ Time out</button></div><p class="fine">Cloud records use server time. Manual and locally verified punches remain pending until an administrator reviews the completed shift.</p><div id="punch-message" role="status" class="notice hidden"></div></section>
           <section class="panel camera-panel"><div class="panel-head"><div><h2>Face verification</h2><p>Optional 1:1 verification on this device</p></div><span class="pill neutral" id="face-status">Not enrolled</span></div>
             <div class="camera-frame"><video id="camera" autoplay playsinline muted></video><div class="camera-placeholder" id="camera-placeholder"><div class="scan-frame"><span>◎</span></div><strong>Camera is off</strong><small>Enable your camera to enroll or verify.</small></div><div id="camera-guide" class="camera-guide hidden"></div></div>
             <div class="camera-actions"><button id="camera-toggle" class="btn primary">Enable camera</button><button id="enroll" class="btn outline">Enroll face</button><button id="clear-face" class="btn subtle">Remove enrollment</button></div>
             <label class="checkline"><input id="face-consent" type="checkbox"> I choose to use local face verification and understand I may use manual attendance instead.</label>
             <label class="passphrase">Enrollment passphrase<input id="face-passphrase" type="password" minlength="8" autocomplete="off" placeholder="At least 8 characters; required to unlock template"></label><p class="fine" id="face-message">No images or facial templates are uploaded. Face matching is not liveness detection; all shifts require human review.</p>
           </section>
-          <section class="panel punch-panel"><div class="panel-head"><h2>Record attendance</h2><span class="pill neutral">Asia/Manila</span></div><div class="big-clock" id="punch-clock"></div><span class="muted clock-date"></span><div id="current-shift" class="shift-summary"></div><label>Verification method<select id="punch-method"><option value="manual">Manual — subject to review</option><option value="local_face">Face verification — this device</option></select></label><div class="punch-actions"><button id="time-in" class="btn success">↘ Time in</button><button id="time-out" class="btn primary">↗ Time out</button></div><p class="fine">Cloud records use server time. Manual and locally verified punches remain pending until an administrator reviews the completed shift.</p><div id="punch-message" role="status" class="notice hidden"></div></section>
         </div>
       </section>
       <section id="view-records" class="view hidden">
         <div class="heading"><div><div class="eyebrow">ATTENDANCE MANAGEMENT</div><h1>Attendance records</h1><p>Review time-in, time-out, hours worked and approval status.</p></div><button id="export-attendance" class="btn outline">↓ Export CSV</button></div>
-        <section class="panel"><div class="filters"><label>Search<input id="record-search" placeholder="Employee name or ID"></label><label>From<input id="record-from" type="date"></label><label>To<input id="record-to" type="date"></label><label>Status<select id="record-status"><option value="">All statuses</option><option value="open">Clocked in</option><option value="pending">Pending</option><option value="approved">Approved</option><option value="rejected">Rejected</option></select></label><button id="clear-filters" class="btn subtle">Clear</button></div><div id="records-table" class="table-wrap"></div></section>
+        <section class="panel"><div class="filters attendance-filters"><label>Search<input id="record-search" placeholder="Employee name or ID"></label><label>From<input id="record-from" type="date"></label><label>To<input id="record-to" type="date"></label><label>Status<select id="record-status"><option value="">All statuses</option><option value="open">Clocked in</option><option value="pending">Pending</option><option value="approved">Approved</option><option value="rejected">Rejected</option></select></label><button id="clear-filters" class="btn subtle">Clear</button></div><div id="records-table" class="table-wrap" role="region" aria-label="Attendance records" tabindex="0"></div></section>
       </section>
       <section id="view-employees" class="view hidden">
         <div class="heading"><div><div class="eyebrow">TEAM MANAGEMENT</div><h1>Employees</h1><p>Manage employee information, active status and hourly pay rates.</p></div><button id="add-employee" class="btn primary">+ Add employee</button></div>
-        <section class="panel"><div class="panel-head"><h2>Employee directory</h2><input id="employee-search" placeholder="Search employees" aria-label="Search employees"></div><div id="employees-table" class="table-wrap"></div></section>
+        <section class="panel"><div class="panel-head"><h2>Employee directory</h2><input id="employee-search" placeholder="Search employees" aria-label="Search employees"></div><div id="employees-table" class="table-wrap" role="region" aria-label="Employee directory" tabindex="0"></div></section>
       </section>
       <section id="view-payroll" class="view hidden">
-        <div class="heading"><div><div class="eyebrow">COMPENSATION</div><h1>Payroll estimate</h1><p>Calculate draft regular gross pay from approved shifts and employee rates.</p></div><div class="actions" style="flex-wrap:wrap"><button id="export-dtr" class="btn primary">↓ Export DTR CSV</button><button id="export-payroll" class="btn outline">↓ Export payroll CSV</button><button id="export-payroll-summary" class="btn outline">↓ Export summary CSV</button></div></div>
+        <div class="heading"><div><div class="eyebrow">COMPENSATION</div><h1>Payroll estimate</h1><p>Calculate draft regular gross pay from approved shifts and employee rates.</p></div><div class="actions payroll-actions"><button id="export-dtr" class="btn primary">↓ Export DTR CSV</button><button id="export-payroll" class="btn outline">↓ Export payroll CSV</button><button id="export-payroll-summary" class="btn outline">↓ Export summary CSV</button></div></div>
         <div class="banner warning"><b>Draft only</b><span>No overtime, holiday premiums, breaks, statutory deductions or minimum-wage checks are included. Review before payment.</span></div>
         <div class="metrics" id="payroll-metrics"></div>
-        <section class="panel"><div class="filters"><label>Period start<input id="pay-from" type="date" required></label><label>Period end<input id="pay-to" type="date" required></label></div><div class="panel-head"><h2>Daily time record (DTR) settings</h2></div>
-          <div class="filters"><label>Shift start<input id="dtr-start" type="time" value="08:00" required></label><label>Shift end<input id="dtr-end" type="time" value="17:00" required></label><label>Scheduled break (mins)<input id="dtr-break" type="number" min="0" max="1439" step="1" value="60" required></label><label>Holiday dates (optional)<input id="dtr-holidays" type="text" placeholder="YYYY-MM-DD, YYYY-MM-DD"></label></div>
+        <section class="panel"><div class="filters period-filters"><label>Period start<input id="pay-from" type="date" required></label><label>Period end<input id="pay-to" type="date" required></label></div><div class="panel-head"><h2>Daily time record (DTR) settings</h2></div>
+          <div class="filters dtr-filters"><label>Shift start<input id="dtr-start" type="time" value="08:00" required></label><label>Shift end<input id="dtr-end" type="time" value="17:00" required></label><label>Scheduled break (mins)<input id="dtr-break" type="number" min="0" max="1439" step="1" value="60" required></label><label>Holiday dates (optional)<input id="dtr-holidays" type="text" placeholder="YYYY-MM-DD, YYYY-MM-DD"></label></div>
           <p class="fine">DTR applies one schedule to all selected shifts, anchored to the Philippine time-in date. The scheduled break is deducted from completed elapsed time (up to the recorded duration), not tracked actual breaks. Late minutes compare time-in to shift start; OT is potential worked time after shift end, capped at net worked hours. Enter holiday dates manually. Overnight end times show the next date. These settings affect the DTR export only, not salary estimates.</p>
-          <div id="payroll-table" class="table-wrap"></div><p class="fine">Payroll CSV includes each shift’s Time In and Time Out in Philippine time; summary CSV totals by employee. Detailed gross estimates are before period-level rounding. Recorded hours include all completed shifts, including pending and rejected shifts. Only approved hours contribute to draft gross pay. Open shifts are not counted until time-out. Hours are assigned to the shift's time-in date (Philippine time). Rates are captured at time-in; review unusual shifts before payroll.</p></section>
+          <div id="payroll-table" class="table-wrap" role="region" aria-label="Payroll estimate" tabindex="0"></div><p class="fine">Payroll CSV includes each shift’s Time In and Time Out in Philippine time; summary CSV totals by employee. Detailed gross estimates are before period-level rounding. Recorded hours include all completed shifts, including pending and rejected shifts. Only approved hours contribute to draft gross pay. Open shifts are not counted until time-out. Hours are assigned to the shift's time-in date (Philippine time). Rates are captured at time-in; review unusual shifts before payroll.</p></section>
       </section>
       <section id="view-settings" class="view hidden">
         <div class="heading"><div><div class="eyebrow">WORKSPACE</div><h1>Settings</h1><p>Manage your account, database connection and local enrollment.</p></div></div>

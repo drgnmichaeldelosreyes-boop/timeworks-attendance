@@ -9,11 +9,14 @@ const source=fs.readFileSync(path.join(__dirname,'../docs/app.js'),'utf8');
 const html=fs.readFileSync(path.join(__dirname,'../docs/index.html'),'utf8');
 class Element {
   constructor(id=''){
-    this.id=id;this.value='';this.innerHTML='';this.textContent='';this.disabled=false;this.checked=false;this.style={};this.dataset={}; this.listeners={};
+    this.id=id;this.value='';this.innerHTML='';this.textContent='';this.disabled=false;this.checked=false;this.style={};this.dataset={}; this.listeners={};this.attributes={};this.inert=false;
     const set=new Set(); this.classList={toggle:(c,force)=>{if(force??!set.has(c))set.add(c);else set.delete(c);},add:c=>set.add(c),remove:c=>set.delete(c),contains:c=>set.has(c)};
     this.parentElement={classList:this.classList};
   }
   addEventListener(t,fn){this.listeners[t]=fn}
+  setAttribute(n,v){this.attributes[n]=String(v)}
+  removeAttribute(n){delete this.attributes[n]}
+  focus(){this.focused=true}
   querySelector(){return new Element()}
   showModal(){this.open=true} close(){this.open=false} click(){this.clicked=true;if(this.download)exportedFilename=this.download;}
   reset(){ for(const x of Object.values(this.elements||{})){x.value='';x.checked=false} }
@@ -27,14 +30,16 @@ const nav=[...html.matchAll(/data-view="([^"]+)"/g)].map(m=>{const n=new Element
 const labels=[new Element(),new Element()], sidebar=new Element();
 const events={};const storage=new Map();let exportedBlob,exportedFilename;
 const captureURL={createObjectURL:blob=>{exportedBlob=blob;return "blob:payroll-test";},revokeObjectURL(){}};
+const compactMedia={matches:false,listeners:{},addEventListener(name,fn){this.listeners[name]=fn}};
 const document={
+  body:new Element('body'),
   getElementById:id=>{assert.ok(elements[id],'Unknown id '+id);return elements[id]},
   querySelector:s=>sidebar,querySelectorAll:s=>s==='.view'?views:s==='[data-view]'?nav:s==='.clock-date'?labels:[],
   addEventListener:(name,fn)=>events[name]=fn,
   createElement:()=>new Element(),head:{append(){}}
 };
 const localStorage={getItem:key=>storage.get(key)??null,setItem:(key,val)=>storage.set(key,val),removeItem:key=>storage.delete(key)};
-const context={document,window:{TIMEWORKS_CONFIG:{},scrollTo(){},addEventListener(){}},localStorage,crypto:{randomUUID,subtle:webcrypto.subtle,getRandomValues:arr=>webcrypto.getRandomValues(arr)},navigator:{},setTimeout:()=>0,clearTimeout(){},setInterval:()=>0,confirm:()=>true,Intl,Date,JSON,console,Blob,URL:captureURL,btoa,atob,TextEncoder,TextDecoder};
+const context={document,window:{TIMEWORKS_CONFIG:{},matchMedia:()=>compactMedia,scrollTo(){},addEventListener(){}},localStorage,crypto:{randomUUID,subtle:webcrypto.subtle,getRandomValues:arr=>webcrypto.getRandomValues(arr)},navigator:{},setTimeout:()=>0,clearTimeout(){},setInterval:()=>0,confirm:()=>true,Intl,Date,JSON,console,Blob,URL:captureURL,btoa,atob,TextEncoder,TextDecoder};
 vm.createContext(context);vm.runInContext(source,context);
 const flush=()=>new Promise(r=>setImmediate(r));
 const el=id=>elements[id];
@@ -42,6 +47,22 @@ function clickNav(view){events.click({target:{closest:s=>s==='[data-go],[data-vi
 async function main(){
   await flush();
   assert.match(el('welcome').textContent,/Alex/);assert.match(el('metrics').innerHTML,/Active employees/);
+  // Responsive navigation: opened only on compact screens, background inert,
+  // closes on Escape, navigation, backdrop click, and desktop resize.
+  el('menu-toggle').onclick();assert.equal(el('sidebar').classList.contains('reveal'),false);
+  compactMedia.matches=true;el('menu-toggle').onclick();
+  assert.equal(el('sidebar').classList.contains('reveal'),true);
+  assert.equal(el('menu-toggle').attributes['aria-expanded'],'true');
+  assert.equal(el('main-content').inert,true);
+  events.keydown({key:'Escape',preventDefault(){}});
+  assert.equal(el('menu-toggle').attributes['aria-expanded'],'false');assert.equal(el('main-content').inert,false);
+  el('menu-toggle').onclick();el('menu-backdrop').onclick();assert.equal(el('sidebar').classList.contains('reveal'),false);
+  el('menu-toggle').onclick();el('menu-close').onclick();assert.equal(el('main-content').inert,false);
+  el('menu-toggle').onclick();clickNav('records');assert.equal(el('sidebar').classList.contains('reveal'),false);assert.equal(el('main-content').inert,false);
+  assert.match(el('records-table').innerHTML,/data-label="Time in"/);
+  assert.match(el('records-table').innerHTML,/role="columnheader"/);
+  el('menu-toggle').onclick();compactMedia.matches=false;compactMedia.listeners.change();assert.equal(el('main-content').inert,false);assert.equal(el('sidebar').classList.contains('reveal'),false);
+
   clickNav('clock');
   await el('time-in').onclick();assert.match(el('punch-message').textContent,/Time in recorded/);assert.equal(el('time-in').disabled,true);
   let demo=JSON.parse(storage.get('timeworks-demo-v1'));
@@ -136,6 +157,6 @@ async function main(){
   assert.match(staffCsv,/"EMP-002"/);assert.doesNotMatch(staffCsv,/"EMP-001"/);
   el('export-dtr').onclick();
   const staffDtr=await exportedBlob.text();assert.match(staffDtr,/"EMP-002"/);assert.doesNotMatch(staffDtr,/"EMP-001"/);
-  console.log('PASS: demo logic, payroll summary and shift-detail CSV, Philippine time-in/out including overnight shifts, blank open time-out, approval-based pay and employee export isolation, DTR exact columns, break deductions, lateness, overtime, holiday remarks, and invalid settings.');
+  console.log('PASS: responsive menu and accessible table markup, demo logic, payroll summary and shift-detail CSV, Philippine time-in/out including overnight shifts, blank open time-out, approval-based pay and employee export isolation, DTR exact columns, break deductions, lateness, overtime, holiday remarks, and invalid settings.');
 }
 main().catch(e=>{console.error(e);process.exitCode=1});

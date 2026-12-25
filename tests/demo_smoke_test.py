@@ -67,13 +67,53 @@ try:
         expect(page.locator('#profile-name')).to_have_text('Alex Reyes')
         page.locator('[data-view=employees]').click()
         expect(page.locator('#employees-table')).to_contain_text('Test Employee')
-        page.set_viewport_size({'width':390,'height':844})
+        # Check the full layout in common desktop, tablet and phone sizes.
+        for width,height in [(1440,900),(1024,768),(768,1024),(390,844),(320,568)]:
+            page.set_viewport_size({'width':width,'height':height})
+            compact=width<=850
+            for view in ['dashboard','clock','records','employees','payroll','settings']:
+                if compact:
+                    page.locator('#menu-toggle').click()
+                    expect(page.locator('#menu-toggle')).to_have_attribute('aria-expanded','true')
+                    expect(page.locator('#sidebar')).to_be_visible()
+                    assert page.locator('#main-content').evaluate('(el)=>el.inert')
+                page.locator('[data-view='+view+']').click()
+                expect(page.locator('#view-'+view)).to_be_visible()
+                if compact:
+                    expect(page.locator('#menu-toggle')).to_have_attribute('aria-expanded','false')
+                    expect(page.locator('#sidebar')).to_be_hidden()
+                    assert not page.locator('#main-content').evaluate('(el)=>el.inert')
+                assert page.evaluate('document.documentElement.scrollWidth<=window.innerWidth+1'), f'Horizontal overflow at {width}px in {view}'
+                if width<=700 and view in ['records','employees','payroll']:
+                    expect(page.locator('#view-'+view+' .table-wrap tbody tr').first).to_have_css('display','grid')
+                if view=='clock' and compact:
+                    assert page.locator('.punch-panel').bounding_box()['y']<page.locator('.camera-panel').bounding_box()['y']
+                if view=='payroll':
+                    with page.expect_download() as dtr_download:
+                        page.locator('#export-dtr').click()
+                    assert dtr_download.value.suggested_filename=='timeworks-dtr.csv'
+                if width==390 and view=='dashboard':
+                    page.screenshot(path='/tmp/timeworks-mobile.png',full_page=True)
+            if compact:
+                page.locator('#menu-toggle').click()
+                page.keyboard.press('Escape')
+                expect(page.locator('#sidebar')).to_be_hidden()
+                page.locator('#menu-toggle').click()
+                page.locator('#menu-close').click()
+                expect(page.locator('#sidebar')).to_be_hidden()
+                page.locator('#menu-toggle').click()
+                page.locator('#menu-backdrop').click(position={'x':width-6,'y':height-6})
+                expect(page.locator('#sidebar')).to_be_hidden()
+        # A short landscape viewport must retain access to the drawer's bottom controls.
+        page.set_viewport_size({'width':667,'height':375})
         page.locator('#menu-toggle').click()
-        page.locator('[data-view=dashboard]').click()
-        page.screenshot(path='/tmp/timeworks-mobile.png',full_page=True)
-        assert page.evaluate('document.documentElement.scrollWidth<=window.innerWidth'), 'Unexpected mobile horizontal scroll'
+        page.locator('#signout').scroll_into_view_if_needed()
+        expect(page.locator('#signout')).to_be_in_viewport()
+        page.set_viewport_size({'width':1200,'height':800})
+        expect(page.locator('#sidebar')).to_be_visible()
+        assert not page.locator('#main-content').evaluate('(el)=>el.inert')
         assert not errors, errors
-        print('PASS: dashboard, attendance workflow, filters, approvals, exports, employee creation, role isolation, persistence, mobile viewport; no browser errors.')
+        print('PASS: dashboard, attendance workflow, filters, approvals, exports, employee creation, role isolation, persistence, five responsive viewports, mobile menu and DTR download; no browser errors.')
         browser.close()
 finally:
     server.shutdown()

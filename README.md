@@ -89,6 +89,7 @@ Run `node tests/demo_logic_test.cjs` (Node.js; no dependencies). This logic harn
 - Review an open shift (denied), then close and approve it; verify draft gross pay. Change the employee's hourly rate and verify old shifts retain their captured rate.
 - Enroll with consent and check the camera turns off on exit; try a mismatch, wrong passphrase, and manual fallback; verify cloud tables never contain raw images or descriptors. Test in the actual browsers/devices.
 - Check date-range, search, CSV exports, mobile layout and no-access behavior for deactivated accounts.
+- Responsive layout: desktop retains the sidebar and tables; tablets use the compact navigation drawer and adaptive grids; phones show individually labeled attendance, employee and payroll cards. The drawer closes on navigation, Escape, backdrop tap or resize. On the time clock, attendance controls appear before optional face verification. Test the login, camera permission, Time In/Out, approvals, filter controls and all CSV downloads on actual Android/iOS and desktop browsers. The Playwright smoke test also checks the layout at 1440, 1024, 768, 390 and 320 pixels.
 - Do not use real employee data until these tests and production reviews are complete.
 
 ## Vibe-coding continuation prompt
