@@ -56,6 +56,7 @@ assert.match(activation,/r.approved_at is not null and r.consumed_at is null/);
 assert.match(activation,/revoke all on function public.request_employee_device.*from public,anon,authenticated/);
 assert.match(activation,/grant execute on function public.request_employee_device.*to service_role/);
 assert.doesNotMatch(html,/Supabase Auth user ID|Account UUID|id="setup-code"/);
+assert.doesNotMatch(source,/runLiveChallenge|Close both eyes and hold|Gently turn your nose/);
 assert.match(html,/id="nav-payroll" data-view="payroll" class="nav admin-only hidden"/);
 
 assert.ok(html.indexOf('id="time-in"')>html.indexOf('id="camera"')&&html.indexOf('id="time-out"')<html.indexOf('class="panel punch-panel"'));
@@ -95,22 +96,11 @@ const document={
 };
 const localStorage={getItem:key=>storage.get(key)??null,setItem:(key,val)=>storage.set(key,val),removeItem:key=>storage.delete(key)};
 // Synthetic numeric vectors only: no real face images or templates in this test.
-let observedVector=Array(128).fill(0.01), observedCount=1, staticFace=false;
-function fixtureLandmarks(){
-  const prompt=staticFace?'':elements['live-challenge'].textContent;
-  const half=prompt.includes('Close both eyes')?.8:3.6;
-  const yaw=prompt.includes('left side')?.27:prompt.includes('right side')?-.27:0;
-  const positions=Array.from({length:68},()=>({x:0,y:0}));
-  for(const [i,x] of [[36,92],[42,152]])[
-    [x,65],[x+6,65-half],[x+18,65-half],[x+24,65],[x+18,65+half],[x+6,65+half]
-  ].forEach(([x,y],j)=>positions[i+j]={x,y});
-  positions[30]={x:134+yaw*60,y:90};
-  return {positions};
-}
+let observedVector=Array(128).fill(0.01), observedCount=1, scanCount=0;
 const faceapi={
   nets:Object.fromEntries(['tinyFaceDetector','faceLandmark68Net','faceRecognitionNet'].map(name=>[name,{loadFromUri:async()=>{}}])),
   TinyFaceDetectorOptions:function(){},
-  detectAllFaces:()=>({withFaceLandmarks:()=>({withFaceDescriptors:async()=>Array.from({length:observedCount},()=>({detection:{box:{x:80,y:60,width:120,height:120}},descriptor:observedVector,landmarks:fixtureLandmarks()}))})})
+  detectAllFaces:()=>({withFaceLandmarks:()=>({withFaceDescriptors:async()=>{scanCount++;return Array.from({length:observedCount},()=>({detection:{box:{x:80,y:60,width:120,height:120}},descriptor:observedVector}));}})})
 };
 const navigator={mediaDevices:{getUserMedia:async()=>({getTracks:()=>[{stop(){},addEventListener(){}}]})}};
 // Simulate IndexedDB transaction completion while exercising actual WebCrypto.
@@ -193,8 +183,8 @@ async function main(){
   observedVector=Array(128).fill(0.5);await el('time-in').onclick();assert.match(el('punch-message').textContent,/did not match/);
   assert.equal(JSON.parse(storage.get('timeworks-demo-v1')).records.length,countBefore);assert.equal(JSON.parse(storage.get('timeworks-demo-v1')).photos.length,0);
   observedVector=Array(128).fill(0.01);observedCount=2;await el('time-in').onclick();assert.match(el('punch-message').textContent,/Exactly one face/);
-  observedCount=1;staticFace=true;await el('time-in').onclick();assert.match(el('punch-message').textContent,/Live face check timed out/);assert.equal(JSON.parse(storage.get('timeworks-demo-v1')).records.length,countBefore);
-  staticFace=false;await el('time-in').onclick();assert.match(el('punch-message').textContent,/Time in recorded/);assert.equal(el('time-in').disabled,true);
+  observedCount=0;await el('time-in').onclick();assert.match(el('punch-message').textContent,/Exactly one face/);assert.equal(JSON.parse(storage.get('timeworks-demo-v1')).records.length,countBefore);
+  observedCount=1;const beforeInScan=scanCount;await el('time-in').onclick();assert.equal(scanCount-beforeInScan,1);assert.match(el('punch-message').textContent,/Time in recorded/);assert.equal(el('time-in').disabled,true);
   let demo=JSON.parse(storage.get('timeworks-demo-v1'));
   const shift=demo.records.find(r=>r.user_id==='demo-admin'&&!r.time_out);assert.ok(shift);assert.equal(shift.in_method,'local_face');assert.equal(shift.shift_start,'08:30');assert.equal(shift.shift_end,'17:30');assert.equal(shift.break_minutes,60);
   assert.equal(demo.photos.length,1);assert.equal(demo.photos[0].attendance_id,shift.id);assert.equal(demo.photos[0].punch,'in');
@@ -202,7 +192,7 @@ async function main(){
   assert.equal(el('time-out').disabled,false);
   observedVector=Array(128).fill(.5);await el('time-out').onclick();assert.match(el('punch-message').textContent,/did not match/);
   assert.equal(JSON.parse(storage.get('timeworks-demo-v1')).records.find(r=>r.id===shift.id).time_out,null);assert.equal(JSON.parse(storage.get('timeworks-demo-v1')).photos.length,1);
-  observedVector=Array(128).fill(.01);await el('time-out').onclick();assert.match(el('punch-message').textContent,/Time out recorded/);assert.equal(el('time-out').disabled,true);
+  observedVector=Array(128).fill(.01);const beforeOutScan=scanCount;await el('time-out').onclick();assert.equal(scanCount-beforeOutScan,1);assert.match(el('punch-message').textContent,/Time out recorded/);assert.equal(el('time-out').disabled,true);
   assert.equal(JSON.parse(storage.get('timeworks-demo-v1')).records.find(r=>r.id===shift.id).out_method,'local_face');
   assert.equal(JSON.parse(storage.get('timeworks-demo-v1')).photos.filter(p=>p.attendance_id===shift.id).length,2);
   assert.match(el('present-table').innerHTML,/data-photo-kind="in"/);assert.match(el('present-table').innerHTML,/data-photo-kind="out"/);
@@ -393,7 +383,7 @@ async function main(){
   await switchAdmin();assert.equal(el('nav-payroll').classList.contains('hidden'),false);
   clickNav('payroll');assert.equal(el('crumb').textContent,'Payroll');assert.match(el('payroll-table').innerHTML,/Draft gross pay/);
   el('export-payroll').onclick();assert.equal(exportedFilename,'timeworks-detailed-payroll.csv');
-  console.log('PASS: employee ID/demo admin login, account-specific encrypted enrollment without passphrase, present today administrator snapshots, role isolation, expiry, supervised enrollment, randomized motion challenge (synthetic model), rejected static frames, rejected unverified/mismatched punches, responsive menu and accessible table markup, demo logic, payroll summary and shift-detail CSV, Philippine time-in/out including overnight shifts, blank open time-out, approval-based pay, administrator-only payroll and employee attendance export isolation, DTR exact columns, custom departments, duplicate prevention, rename and schedule preservation, department and individual schedules, schedule-at-Time-In preservation, mixed-schedule DTR, break deductions, lateness, overtime, holiday remarks, and invalid settings.');
+  console.log('PASS: employee ID/demo admin login, account-specific encrypted enrollment without passphrase, present today administrator snapshots, role isolation, expiry, supervised enrollment, single-snapshot verification (synthetic model), rejected no-face and multiple-face scans, rejected unverified/mismatched punches, responsive menu and accessible table markup, demo logic, payroll summary and shift-detail CSV, Philippine time-in/out including overnight shifts, blank open time-out, approval-based pay, administrator-only payroll and employee attendance export isolation, DTR exact columns, custom departments, duplicate prevention, rename and schedule preservation, department and individual schedules, schedule-at-Time-In preservation, mixed-schedule DTR, break deductions, lateness, overtime, holiday remarks, and invalid settings.');
 }
 // Cloud authentication contract test with a synthetic Supabase client; no live service or
 // real accounts are accessed. ID alone must never authenticate an unregistered cloud device.
