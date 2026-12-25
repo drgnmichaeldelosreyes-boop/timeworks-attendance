@@ -23,12 +23,19 @@ assert.match(schema,/revoke all on vault\.secrets/);
 assert.match(schema,/create (?:or replace )?function public\.reset_face_enrollment/);
 assert.doesNotMatch(html,/id="clear-face"|id="settings-clear-face"/);
 const shiftSql=fs.readFileSync(path.join(__dirname,'../supabase/shift_schedules_upgrade.sql'),'utf8');
-const shiftBlock=sql=>sql.slice(sql.indexOf('-- Employee schedules and immutable schedule-at-Time-In snapshots.'),sql.indexOf('\ncommit;',sql.indexOf('-- Employee schedules and immutable schedule-at-Time-In snapshots.'))).trim();
+const shiftBlock=sql=>sql.slice(sql.indexOf('-- Employee schedules and immutable schedule-at-Time-In snapshots.'),sql.includes('-- Persist department names')?sql.indexOf('-- Persist department names'):sql.indexOf('\ncommit;',sql.indexOf('-- Employee schedules and immutable schedule-at-Time-In snapshots.'))).trim();
 assert.equal(shiftBlock(schema),shiftBlock(shiftSql));
 assert.match(shiftSql,/create trigger capture_attendance_schedule before insert on public\.attendance/);
 assert.match(shiftSql,/if auth\.uid\(\) is null or not private\.is_admin\(\) then/);
 assert.match(shiftSql,/grant execute on function public\.create_employee_with_schedule/);
 assert.doesNotMatch(shiftSql,/update public\.attendance set/);
+const deptSql=fs.readFileSync(path.join(__dirname,'../supabase/department_settings_upgrade.sql'),'utf8');
+const deptBlock=sql=>sql.slice(sql.indexOf('-- Persist department names'),sql.indexOf('\ncommit;',sql.indexOf('-- Persist department names'))).trim();
+assert.equal(deptBlock(schema),deptBlock(deptSql));
+assert.match(deptSql,/alter table private\.department_settings enable row level security/);
+assert.match(deptSql,/revoke all on private\.department_settings from public,anon,authenticated/);
+assert.match(deptSql,/auth\.uid\(\) is null or not private\.is_admin\(\)/);
+assert.doesNotMatch(deptSql,/update public\.attendance/);
 
 assert.ok(html.indexOf('id="time-in"')>html.indexOf('id="camera"')&&html.indexOf('id="time-out"')<html.indexOf('class="panel punch-panel"'));
 
@@ -263,7 +270,7 @@ async function main(){
   assert.match(nightDtr,/"2020-01-15","EMP-002","Mia Cruz","22:00","2020-01-16 06:00","22:00","2020-01-16 06:00",60,7,0,0,"Regular"/);
   // Set a department-wide schedule, then individually edit an employee.
   clickNav('settings');assert.match(el('shift-department').innerHTML,/Warehouse/);
-  el('shift-department').value='Warehouse';el('shift-preset').value='warehouse';el('shift-preset').onchange();
+  el('shift-department').value='Warehouse';el('shift-department').onchange();el('shift-preset').value='warehouse';el('shift-preset').onchange();
   assert.equal(el('shift-start').value,'07:30');assert.equal(el('shift-end').value,'16:30');
   el('shift-start').value='10:00';el('shift-end').value='10:00';
   await el('department-shift-form').onsubmit({preventDefault(){}});
@@ -281,6 +288,32 @@ async function main(){
   await el('employee-form').onsubmit({preventDefault(){},target:el('employee-form')});
   updated=JSON.parse(storage.get('timeworks-demo-v1'));
   assert.equal(updated.people.find(p=>p.id==='demo-admin').shift_start,'09:00');
+  assert.equal(updated.records.find(r=>r.id===shift.id).shift_start,'08:30');
+  // Create an empty custom department, reload, rename it, and use its saved hours in the employee editor.
+  clickNav('settings');assert.match(el('shift-department').innerHTML,/Custom department/);
+  el('shift-department').value='__new_department__';el('shift-department').onchange();
+  assert.equal(el('shift-name-label').classList.contains('hidden'),false);
+  el('shift-department-name').value='Live Sellers';el('shift-start').value='10:00';el('shift-end').value='19:00';el('shift-break').value='45';
+  await el('department-shift-form').onsubmit({preventDefault(){}});
+  assert.equal(el('shift-department').value,'Live Sellers');
+  await el('refresh').onclick();
+  assert.match(el('shift-department').innerHTML,/Live Sellers/);
+  assert.equal(el('shift-start').value,'10:00');
+  assert.equal(el('shift-break').value,'45');
+  el('shift-department-name').value='Warehouse';await el('department-shift-form').onsubmit({preventDefault(){}});
+  assert.match(el('shift-error').textContent,/already exists/);
+  el('shift-department-name').value='Live Commerce';await el('department-shift-form').onsubmit({preventDefault(){}});
+  assert.equal(el('shift-department').value,'Live Commerce');assert.doesNotMatch(el('shift-department').innerHTML,/Live Sellers/);
+  clickNav('employees');el('add-employee').onclick();assert.match(el('department-suggestions').innerHTML,/Live Commerce/);
+  const deptForm=el('employee-form').elements;deptForm.department.value='Live Commerce';el('employee-department').onchange();
+  assert.equal(el('employee-shift-start').value,'10:00');assert.equal(el('employee-shift-end').value,'19:00');assert.equal(el('employee-shift-break').value,'45');el('close-dialog').onclick();
+  // Rename an existing group without modifying assigned shifts.
+  clickNav('settings');el('shift-department').value='Warehouse';el('shift-department').onchange();
+  el('shift-department-name').value='Warehouse Staff';el('shift-start').value='09:00';el('shift-end').value='18:00';el('shift-apply-members').checked=false;
+  await el('department-shift-form').onsubmit({preventDefault(){}});
+  updated=JSON.parse(storage.get('timeworks-demo-v1'));
+  assert.ok(updated.people.filter(p=>p.id==='demo-3'||p.id==='demo-5').every(p=>p.department==='Warehouse Staff'&&p.shift_start==='07:30'));
+  assert.equal(updated.departments.find(d=>d.name==='Warehouse Staff').shift_start,'09:00');
   assert.equal(updated.records.find(r=>r.id===shift.id).shift_start,'08:30');
   // Different assigned schedules for same actual clocking times, regardless of later profile edits.
   const multiDate='2020-01-17',sameIn=multiDate+'T08:35:00+08:00',sameOut=multiDate+'T17:45:00+08:00';
@@ -307,7 +340,7 @@ async function main(){
   assert.match(staffCsv,/"EMP-002"/);assert.doesNotMatch(staffCsv,/"EMP-001"/);
   el('export-dtr').onclick();
   const staffDtr=await exportedBlob.text();assert.match(staffDtr,/"EMP-002"/);assert.doesNotMatch(staffDtr,/"EMP-001"/);
-  console.log('PASS: employee ID/demo admin login, account-specific encrypted enrollment without passphrase, present today administrator snapshots, role isolation, expiry, required face verification (synthetic model), rejected unverified/mismatched punches, responsive menu and accessible table markup, demo logic, payroll summary and shift-detail CSV, Philippine time-in/out including overnight shifts, blank open time-out, approval-based pay and employee export isolation, DTR exact columns, department and individual schedules, schedule-at-Time-In preservation, mixed-schedule DTR, break deductions, lateness, overtime, holiday remarks, and invalid settings.');
+  console.log('PASS: employee ID/demo admin login, account-specific encrypted enrollment without passphrase, present today administrator snapshots, role isolation, expiry, required face verification (synthetic model), rejected unverified/mismatched punches, responsive menu and accessible table markup, demo logic, payroll summary and shift-detail CSV, Philippine time-in/out including overnight shifts, blank open time-out, approval-based pay and employee export isolation, DTR exact columns, custom departments, duplicate prevention, rename and schedule preservation, department and individual schedules, schedule-at-Time-In preservation, mixed-schedule DTR, break deductions, lateness, overtime, holiday remarks, and invalid settings.');
 }
 // Cloud authentication contract test with a synthetic Supabase client; no live service or
 // real accounts are accessed. ID alone must never authenticate an unregistered cloud device.
@@ -317,7 +350,7 @@ async function cloudLoginContract(){
     {id:'cloud-admin',employee_code:'EMP-900',full_name:'Cloud Administrator',department:'Office',hourly_rate:100,active:true,role:'admin',shift_start:'08:30:00',shift_end:'17:30:00',break_minutes:60,email:'admin@example.test',password:'sample-admin-password'}
   ];
   let signedIn=null,onAuth=()=>{};
-  const cloudVault=new Map();
+  const cloudVault=new Map(),cloudDepartments=new Map();
   const result=data=>({data,error:null});
   const client={
     auth:{
@@ -342,11 +375,17 @@ async function cloudLoginContract(){
         cloudVault.set(signedIn.id,row);return result({enrollment_id:row.enrollment_id});
       }
       if(name==='get_my_face_template')return result(current||null);
-      if(name==='set_department_schedule'){
+      if(name==='list_department_settings')return signedIn.role==='admin'?result([...cloudDepartments.values()]):fail('Administrator required');
+      if(name==='save_department_settings'){
         if(signedIn.role!=='admin')return fail('Administrator required');
-        const targets=accounts.filter(p=>p.department===args.p_department&&p.active);
-        targets.forEach(p=>Object.assign(p,{shift_start:args.p_start,shift_end:args.p_end,break_minutes:args.p_break}));
-        return result(targets.length);
+        const names=[...accounts.map(p=>p.department),...cloudDepartments.keys()];
+        if(names.some(n=>n!==args.p_previous&&n.toLowerCase()===args.p_name.toLowerCase()))return fail('Department name already exists');
+        const targets=args.p_previous?accounts.filter(p=>p.department===args.p_previous):[];
+        let count=0;
+        for(const p of targets){p.department=args.p_name;if(p.active&&args.p_apply){Object.assign(p,{shift_start:args.p_start,shift_end:args.p_end,break_minutes:args.p_break});count++;}}
+        cloudDepartments.delete(args.p_previous);
+        cloudDepartments.set(args.p_name,{name:args.p_name,shift_start:args.p_start,shift_end:args.p_end,break_minutes:args.p_break});
+        return result(count);
       }
       if(name==='update_employee_with_schedule'){
         if(signedIn.role!=='admin')return fail('Administrator required');
@@ -401,10 +440,13 @@ async function cloudLoginContract(){
   el('admin-access').onclick();el('auth-email').value='admin@example.test';el('auth-password').value='sample-admin-password';
   await el('login-form').listeners.submit({preventDefault(){}});
   assert.equal(el('app').classList.contains('hidden'),false);assert.equal(el('profile-name').textContent,'Cloud Administrator');
-  clickNav('settings');el('shift-department').value='Operations';el('shift-preset').value='warehouse';el('shift-preset').onchange();
+  clickNav('settings');el('shift-department').value='Operations';el('shift-department').onchange();el('shift-preset').value='warehouse';el('shift-preset').onchange();
   await el('department-shift-form').onsubmit({preventDefault(){}});
   assert.equal(accounts[0].shift_start,'07:30');assert.equal(accounts[0].shift_end,'16:30');
   assert.equal(accounts[1].shift_start,'08:30:00');
+  el('shift-department').value='__new_department__';el('shift-department').onchange();el('shift-department-name').value='Cloud Sales';
+  await el('department-shift-form').onsubmit({preventDefault(){}});
+  assert.ok(cloudDepartments.has('Cloud Sales'));assert.match(el('shift-department').innerHTML,/Cloud Sales/);
   clickNav('employees');assert.match(el('employees-table').innerHTML,/07:30–16:30/);
   events.click({target:{closest:s=>s==='[data-edit]'?{dataset:{edit:'cloud-staff'}}:null}});
   el('employee-shift-preset').value='office';el('employee-shift-preset').onchange();
@@ -417,6 +459,6 @@ async function cloudLoginContract(){
   assert.equal(cloudVault.has('cloud-staff'),false);
   await el('signout').onclick();signedIn=accounts[0];await employeeLogin('EMP-101');
   assert.equal(el('enroll').classList.contains('hidden'),false);
-  console.log('PASS: cloud shift schedule RPC contract, locked cloud enrollment, cross-device account reuse, administrator-only reset, mocked cloud login, first-time auth setup, ID bound to authenticated employee, role isolation and separate admin credentials.');
+  console.log('PASS: cloud department and shift schedule RPC contract, locked cloud enrollment, cross-device account reuse, administrator-only reset, mocked cloud login, first-time auth setup, ID bound to authenticated employee, role isolation and separate admin credentials.');
 }
 main().then(cloudLoginContract).catch(e=>{console.error(e);process.exitCode=1});

@@ -21,8 +21,9 @@
   const photoURL=s=>photoIsValid(s)?'data:image/jpeg;base64,'+s:'';
   const photoIsFresh=p=>Number.isFinite(Date.parse(p.captured_at))&&Date.parse(p.captured_at)>=Date.now()-PHOTO_TTL_MS;
 
-  const state = {profile:null,people:[],records:[],view:'dashboard',entry:null,loginMode:'employee',pendingCode:'',loginBusy:false,faceEnrolled:false,faceLegacy:false,faceStoreError:false,enrollmentId:null,enrollmentList:[],enrollmentListError:false,client:null,stream:null,models:null,busy:false,photos:[],photoError:false};
+  const state = {profile:null,people:[],records:[],departments:[],departmentError:false,view:'dashboard',entry:null,loginMode:'employee',pendingCode:'',loginBusy:false,faceEnrolled:false,faceLegacy:false,faceStoreError:false,enrollmentId:null,enrollmentList:[],enrollmentListError:false,client:null,stream:null,models:null,busy:false,photos:[],photoError:false};
   // Schedules are wall-clock Philippine times, not UTC instants.
+  const NEW_DEPARTMENT='__new_department__';
   const SHIFT_PRESETS={
     office:{shift_start:'08:30',shift_end:'17:30',break_minutes:60},
     warehouse:{shift_start:'07:30',shift_end:'16:30',break_minutes:60}
@@ -75,6 +76,7 @@
   function getDemo(){
     try {const found=JSON.parse(localStorage.getItem(DEMO_KEY));if(found?.people?.length && Array.isArray(found.records)){
       let changed=false;
+      if(!Array.isArray(found.departments)){found.departments=[];changed=true;}
       found.people.forEach(p=>{if(!scheduleOf(p)){Object.assign(p,demoDefault(p));changed=true;}});
       const prior=Array.isArray(found.photos)?found.photos:[];
       found.photos=prior.filter(p=>photoIsFresh(p)&&photoIsValid(p.photo_b64));
@@ -100,7 +102,7 @@
     }
     const now=Date.now();
     [people[1],people[3],people[5]].forEach((p,i)=>records.push({id:'seed-today-'+i,user_id:p.id,time_in:new Date(now-(i+1)*3600000).toISOString(),time_out:null,status:'pending',hourly_rate:p.hourly_rate,...scheduleOf(p),in_method:'local_face'}));
-    const data={people,records,photos:[]};saveDemo(data);return data;
+    const data={people,records,photos:[],departments:[]};saveDemo(data);return data;
   }
   function saveDemo(data){localStorage.setItem(DEMO_KEY,JSON.stringify(data));}
   function requireData(result){if(result.error)throw Error(result.error.message);return result.data;}
@@ -113,12 +115,13 @@
     return out;
   }
   async function loadData(){
-    state.photos=[];state.photoError=false;
+    state.photos=[];state.photoError=false;state.departments=[];state.departmentError=false;
     if(!cloud){
       const d=getDemo(),id=state.entry?.id;
       state.profile=d.people.find(p=>p.id===id&&p.active&&p.role===state.entry?.role);
       if(!state.profile)throw Error('Sign in to an active demo account.');
       state.people=isAdmin()?d.people:[state.profile];
+      if(isAdmin())state.departments=d.departments;
       state.records=(isAdmin()?d.records:d.records.filter(r=>r.user_id===id)).sort((a,b)=>b.time_in.localeCompare(a.time_in));
       if(isAdmin()){const ids=new Set(presentRecords().map(r=>r.id));state.photos=d.photos.filter(p=>ids.has(p.attendance_id));}
     }else{
@@ -129,6 +132,7 @@
       [state.people,state.records]=await Promise.all([allRows('profiles','employee_code'),allRows('attendance','time_in')]);
       if(isAdmin()){
         const identity=state.profile.id,ids=presentRecords().map(r=>r.id),photos=[];
+        try{const departments=requireData(await state.client.rpc('list_department_settings'));if(isAdmin()&&state.profile.id===identity)state.departments=departments||[];}catch{if(isAdmin()&&state.profile.id===identity)state.departmentError=true;}
         try{
           // Only today's attendance evidence is fetched. Chunk requests to avoid long URLs.
           for(let i=0;i<ids.length;i+=40){
@@ -291,7 +295,7 @@
     $('signout-label').textContent='Sign out';
     document.querySelectorAll('.admin-only').forEach(x=>x.classList.toggle('hidden',!isAdmin()));
     $('settings-connection').innerHTML='<div class="setting-line"><span>Mode</span><strong>'+ (cloud?'Supabase cloud':'Local demo')+'</strong></div><div class="setting-line"><span>Account</span><strong>'+esc(state.profile.employee_code)+'</strong></div>';
-    renderDashboard(); renderClock(); renderRecords(); if(isAdmin()){renderEmployees();renderShiftSettings();}else {$('employees-table').innerHTML='';$('shift-department').innerHTML='';$('shift-settings-panel').classList.add('hidden');}renderPayroll();
+    renderDashboard(); renderClock(); renderRecords(); if(isAdmin()){renderEmployees();renderShiftSettings();}else {$('employees-table').innerHTML='';$('shift-department').innerHTML='';$('department-suggestions').innerHTML='';$('shift-settings-panel').classList.add('hidden');}renderPayroll();
   }
   function navigate(view){
     if(!state.entry||!state.profile)return;
@@ -341,7 +345,7 @@
   }
   function clearEntry(){
     setMenu(false);closeSnapshot();stopCamera();
-    state.entry=null;state.profile=null;state.people=[];state.records=[];state.photos=[];state.faceEnrolled=false;state.faceLegacy=false;state.faceStoreError=false;state.enrollmentId=null;state.enrollmentList=[];state.enrollmentListError=false;
+    state.entry=null;state.profile=null;state.people=[];state.records=[];state.photos=[];state.departments=[];state.departmentError=false;state.faceEnrolled=false;state.faceLegacy=false;state.faceStoreError=false;state.enrollmentId=null;state.enrollmentList=[];state.enrollmentListError=false;
     $('face-consent').checked=false;$('face-message').textContent='Enroll once. An administrator must reset enrolled accounts if needed.';
     ['present-table','present-count','present-photo-note','recent-table','records-table','employees-table','payroll-table','metrics','payroll-metrics','settings-connection','dash-shift','current-shift','welcome','profile-name','profile-role','profile-avatar','punch-message'].forEach(id=>{$(id).innerHTML='';});
     $('app').classList.add('hidden');$('login').classList.remove('hidden');
@@ -577,27 +581,75 @@
     $(prefix+'-preset').onchange=()=>{const preset=SHIFT_PRESETS[$(prefix+'-preset').value];if(preset)setScheduleInputs(prefix,preset);};
     for(const key of ['start','end','break'])$(prefix+'-'+key).oninput=()=>{$(prefix+'-preset').value=presetOf(readScheduleInputs(prefix));};
   }
+  const departmentNames=(people=state.people,departments=state.departments)=>[...new Set([...people.map(p=>p.department),...departments.map(d=>d.name)].filter(Boolean))].sort((a,b)=>a.localeCompare(b));
+  function departmentSchedule(name){
+    const saved=scheduleOf(state.departments.find(d=>d.name===name));
+    if(saved)return saved;
+    const members=state.people.filter(p=>p.department===name&&p.active).map(scheduleOf);
+    return members.length&&members[0]&&members.every(s=>s&&scheduleLabel(s)===scheduleLabel(members[0]))?members[0]:null;
+  }
+  function syncDepartmentFields(){
+    const selected=$('shift-department').value,isNew=selected===NEW_DEPARTMENT,name=$('shift-department-name');
+    $('shift-name-label').classList.toggle('hidden',!selected);
+    name.disabled=!selected;name.required=!!selected;
+    name.value=isNew?'':selected;
+    const saved=selected&&!isNew?departmentSchedule(selected):null;
+    setScheduleInputs('shift',saved||SHIFT_PRESETS.office);
+    $('shift-apply-members').checked=true;
+    const count=state.people.filter(p=>p.active&&p.department===selected).length;
+    const info=$('shift-department-info');
+    info.textContent=state.departmentError?'Department settings unavailable. Install the database upgrade or refresh.':!selected?'Select a department or choose Custom department to add one.':isNew?'Create a department now, even before assigning employees.':count+' active employee(s). '+(!saved&&count?'Schedules differ or are not configured. Review before applying.':'You can rename the department or change its schedule.');
+    $('shift-apply').disabled=!selected||state.departmentError;
+  }
   function renderShiftSettings(){
-    const select=$('shift-department'),previous=select.value;
-    const departments=[...new Set(state.people.filter(p=>p.active).map(p=>p.department))].sort((a,b)=>a.localeCompare(b));
-    select.innerHTML='<option value="">Select department</option>'+departments.map(d=>'<option value="'+esc(d)+'">'+esc(d)+'</option>').join('');
-    select.value=departments.includes(previous)?previous:'';
+    const select=$('shift-department'),previous=select.value,names=departmentNames();
+    select.innerHTML='<option value="">Select department</option>'+names.filter(d=>d!==NEW_DEPARTMENT).map(d=>'<option value="'+esc(d)+'">'+esc(d)+'</option>').join('')+'<option value="'+NEW_DEPARTMENT+'">+ Custom department</option>';
+    select.value=names.includes(previous)||previous===NEW_DEPARTMENT?previous:'';
+    $('department-suggestions').innerHTML=names.map(d=>'<option value="'+esc(d)+'"></option>').join('');
     $('shift-settings-panel').classList.toggle('hidden',!isAdmin());
+    syncDepartmentFields();
+  }
+  $('shift-department').onchange=()=>{$('shift-error').textContent='';syncDepartmentFields();if($('shift-department').value===NEW_DEPARTMENT)$('shift-department-name').focus();};
+  function validateDepartment(previous,name,people,departments){
+    if(!name||name.length>80||name===NEW_DEPARTMENT)throw Error('Enter a department name (1–80 characters).');
+    const names=departmentNames(people,departments);
+    if(previous&&!names.includes(previous))throw Error('This department changed. Refresh and try again.');
+    if(names.some(n=>n!==previous&&n.toLowerCase()===name.toLowerCase()))throw Error('Department name already exists. Select it from the dropdown.');
   }
   $('department-shift-form').onsubmit=async e=>{
     e.preventDefault();if(!isAdmin())return;
-    const department=$('shift-department').value,schedule=readScheduleInputs('shift'),error=$('shift-error');error.textContent='';
-    const count=state.people.filter(p=>p.active&&p.department===department).length;
-    if(!department||!count){error.textContent='Select a department with active employees.';return;}
+    const selected=$('shift-department').value,previous=selected===NEW_DEPARTMENT?null:selected;
+    const name=$('shift-department-name').value.trim(),schedule=readScheduleInputs('shift'),apply=$('shift-apply-members').checked,error=$('shift-error');
+    error.textContent='';
+    if(state.departmentError){error.textContent='Department settings unavailable. Refresh or install the database upgrade.';return;}
+    if(!selected){error.textContent='Select a department or Custom department.';return;}
+    try{validateDepartment(previous,name,state.people,state.departments);}catch(err){error.textContent=err.message;return;}
     if(!schedule){error.textContent=scheduleError;return;}
-    if(!confirm('Apply '+scheduleLabel(schedule)+' to '+count+' active employee(s) in '+department+'? Previously recorded shifts will not change.'))return;
+    const count=state.people.filter(p=>p.active&&p.department===previous).length,rename=previous&&name!==previous;
+    if((rename||apply&&count)&&!confirm((rename?'Rename '+previous+' to '+name+' for all assigned employees? ':'')+(apply&&count?'Apply '+scheduleLabel(schedule)+' to '+count+' active employee(s)? ':'')+'Previously recorded shift schedules will not change.'))return;
     const btn=$('shift-apply');btn.disabled=true;
     try{
       let updated;
-      if(cloud)updated=requireData(await state.client.rpc('set_department_schedule',{p_department:department,p_start:schedule.shift_start,p_end:schedule.shift_end,p_break:schedule.break_minutes}));
-      else{const d=getDemo(),targets=d.people.filter(p=>p.active&&p.department===department);targets.forEach(p=>Object.assign(p,schedule));saveDemo(d);updated=targets.length;}
-      await loadData();render();toast('Schedule updated for '+updated+' employee(s).');
-    }catch(err){error.textContent=err.message;}finally{btn.disabled=false;}
+      if(cloud)updated=requireData(await state.client.rpc('save_department_settings',{p_previous:previous,p_name:name,p_start:schedule.shift_start,p_end:schedule.shift_end,p_break:schedule.break_minutes,p_apply:apply}));
+      else{
+        const d=getDemo();validateDepartment(previous,name,d.people,d.departments);
+        const targets=previous?d.people.filter(p=>p.department===previous):[];
+        updated=0;
+        for(const p of targets){p.department=name;if(apply&&p.active){Object.assign(p,schedule);updated++;}}
+        d.departments=d.departments.filter(d=>d.name!==previous);
+        d.departments.push({name,...schedule});saveDemo(d);
+      }
+      await loadData();render();
+      $('shift-department').value=name;syncDepartmentFields();
+      toast((rename?'Department renamed. ':'Department saved. ')+(updated?'Schedule updated for '+updated+' employee(s).':''));
+    }catch(err){error.textContent=err.message;}finally{btn.disabled=state.departmentError||!$('shift-department').value;}
+  };
+  // Choosing a department with a saved or uniform schedule suggests its hours.
+  // The administrator may still override an individual employee's schedule.
+  $('employee-department').onchange=()=>{
+    if(!isAdmin())return;
+    const input=$('employee-form').elements.department,name=input.value.trim();
+    const schedule=departmentSchedule(name);if(schedule)setScheduleInputs('employee-shift',schedule);
   };
   $('add-employee').onclick=()=>employeeDialog();
   $('close-dialog').onclick=()=>$('employee-dialog').close();
