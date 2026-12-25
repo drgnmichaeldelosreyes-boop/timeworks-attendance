@@ -8,7 +8,7 @@
   <title>TimeWorks | Attendance & Payroll</title>
   <link rel="stylesheet" href="styles.css">
   <script defer src="config.js"></script>
-  <script defer src="app.js?v=20261225-payroll-detail"></script>
+  <script defer src="app.js?v=20261225-dtr"></script>
 </head>
 <body>
 <div id="login" class="login-wrap hidden">
@@ -67,10 +67,13 @@
         <section class="panel"><div class="panel-head"><h2>Employee directory</h2><input id="employee-search" placeholder="Search employees" aria-label="Search employees"></div><div id="employees-table" class="table-wrap"></div></section>
       </section>
       <section id="view-payroll" class="view hidden">
-        <div class="heading"><div><div class="eyebrow">COMPENSATION</div><h1>Payroll estimate</h1><p>Calculate draft regular gross pay from approved shifts and employee rates.</p></div><div class="actions" style="flex-wrap:wrap"><button id="export-payroll" class="btn primary">↓ Export payroll CSV</button><button id="export-payroll-summary" class="btn outline">↓ Export summary CSV</button></div></div>
+        <div class="heading"><div><div class="eyebrow">COMPENSATION</div><h1>Payroll estimate</h1><p>Calculate draft regular gross pay from approved shifts and employee rates.</p></div><div class="actions" style="flex-wrap:wrap"><button id="export-dtr" class="btn primary">↓ Export DTR CSV</button><button id="export-payroll" class="btn outline">↓ Export payroll CSV</button><button id="export-payroll-summary" class="btn outline">↓ Export summary CSV</button></div></div>
         <div class="banner warning"><b>Draft only</b><span>No overtime, holiday premiums, breaks, statutory deductions or minimum-wage checks are included. Review before payment.</span></div>
         <div class="metrics" id="payroll-metrics"></div>
-        <section class="panel"><div class="filters"><label>Period start<input id="pay-from" type="date" required></label><label>Period end<input id="pay-to" type="date" required></label></div><div id="payroll-table" class="table-wrap"></div><p class="fine">Payroll CSV includes each shift’s Time In and Time Out in Philippine time; summary CSV totals by employee. Detailed gross estimates are before period-level rounding. Recorded hours include all completed shifts, including pending and rejected shifts. Only approved hours contribute to draft gross pay. Open shifts are not counted until time-out. Hours are assigned to the shift's time-in date (Philippine time). Rates are captured at time-in; review unusual shifts before payroll.</p></section>
+        <section class="panel"><div class="filters"><label>Period start<input id="pay-from" type="date" required></label><label>Period end<input id="pay-to" type="date" required></label></div><div class="panel-head"><h2>Daily time record (DTR) settings</h2></div>
+          <div class="filters"><label>Shift start<input id="dtr-start" type="time" value="08:00" required></label><label>Shift end<input id="dtr-end" type="time" value="17:00" required></label><label>Scheduled break (mins)<input id="dtr-break" type="number" min="0" max="1439" step="1" value="60" required></label><label>Holiday dates (optional)<input id="dtr-holidays" type="text" placeholder="YYYY-MM-DD, YYYY-MM-DD"></label></div>
+          <p class="fine">DTR applies one schedule to all selected shifts, anchored to the Philippine time-in date. The scheduled break is deducted from completed elapsed time (up to the recorded duration), not tracked actual breaks. Late minutes compare time-in to shift start; OT is potential worked time after shift end, capped at net worked hours. Enter holiday dates manually. Overnight end times show the next date. These settings affect the DTR export only, not salary estimates.</p>
+          <div id="payroll-table" class="table-wrap"></div><p class="fine">Payroll CSV includes each shift’s Time In and Time Out in Philippine time; summary CSV totals by employee. Detailed gross estimates are before period-level rounding. Recorded hours include all completed shifts, including pending and rejected shifts. Only approved hours contribute to draft gross pay. Open shifts are not counted until time-out. Hours are assigned to the shift's time-in date (Philippine time). Rates are captured at time-in; review unusual shifts before payroll.</p></section>
       </section>
       <section id="view-settings" class="view hidden">
         <div class="heading"><div><div class="eyebrow">WORKSPACE</div><h1>Settings</h1><p>Manage your account, database connection and local enrollment.</p></div></div>

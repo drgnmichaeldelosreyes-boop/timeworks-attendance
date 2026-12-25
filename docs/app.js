@@ -273,6 +273,51 @@
     const parts=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:TZ,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}).formatToParts(new Date(d)).filter(p=>p.type!=='literal').map(p=>[p.type,p.value]));
     return parts.year+'-'+parts.month+'-'+parts.day+' '+parts.hour+':'+parts.minute+':'+parts.second;
   };
+  // DTR assumptions are selected at export time, not stored as actual breaks or pay rules.
+  const dtrClock=(stamp,day)=>{
+    if(!stamp)return '';
+    const local=phtStamp(stamp), clock=local.slice(17)==='00'?local.slice(11,16):local.slice(11);
+    return local.slice(0,10)===day?clock:local.slice(0,10)+' '+clock;
+  };
+  const validDay=day=>/^\d{4}-\d{2}-\d{2}$/.test(day)&&Number.isFinite(Date.parse(day+'T12:00:00+08:00'))&&dateKey(day+'T12:00:00+08:00')===day;
+  const roundDtr=n=>Number(n.toFixed(2));
+  $('export-dtr').onclick=()=>{
+    const from=$('pay-from').value,to=$('pay-to').value;
+    if(!validDay(from)||!validDay(to)||from>to){toast('Select a valid pay period.');return;}
+    const start=$('dtr-start').value,end=$('dtr-end').value,breakValue=$('dtr-break').value.trim(),breakMins=Number(breakValue);
+    const validTime=v=>/^([01]\d|2[0-3]):[0-5]\d$/.test(v);
+    if(!validTime(start)||!validTime(end)||start===end){toast('Enter different, valid shift start and end times.');return;}
+    const minutes=v=>Number(v.slice(0,2))*60+Number(v.slice(3,5));
+    const shiftMinutes=(minutes(end)-minutes(start)+1440)%1440;
+    if(!breakValue||!Number.isInteger(breakMins)||breakMins<0||breakMins>shiftMinutes){toast('Enter whole break minutes between 0 and the scheduled shift duration.');return;}
+    const holidayDates=$('dtr-holidays').value.trim().split(/[\s,]+/).filter(Boolean);
+    if(holidayDates.some(day=>!validDay(day))){toast('Enter holiday dates as YYYY-MM-DD, separated by commas.');return;}
+    const holidays=new Set(holidayDates);
+    const rows=state.records.filter(r=>(isAdmin()||r.user_id===state.profile?.id)&&dateKey(r.time_in)>=from&&dateKey(r.time_in)<=to)
+      .sort((a,b)=>dateKey(a.time_in).localeCompare(dateKey(b.time_in))||person(a.user_id).employee_code.localeCompare(person(b.user_id).employee_code)||new Date(a.time_in)-new Date(b.time_in));
+    download('timeworks-dtr.csv',[
+      ['Date','Emp ID','Name','Shift Start','Shift End','Time In','Time Out','Break (mins)','Worked Hours','Late (mins)','Overtime (hrs)','Remarks'],
+      ...rows.map(r=>{
+        const day=dateKey(r.time_in),p=person(r.user_id),actualIn=new Date(r.time_in);
+        const plannedStart=new Date(day+'T'+start+':00+08:00');
+        const plannedEnd=new Date((end<start?shiftDay(day,1):day)+'T'+end+':00+08:00');
+        const completed=!!r.time_out,elapsedMins=completed?dur(r)*60:0;
+        const deducted=completed?Math.min(breakMins,elapsedMins):0;
+        const worked=(elapsedMins-deducted)/60;
+        const late=Math.max(0,(actualIn-plannedStart)/60000);
+        const afterEnd=completed?Math.max(0,(new Date(r.time_out)-Math.max(actualIn.getTime(),plannedEnd.getTime()))/3600000):0;
+        const overtime=Math.min(worked,afterEnd);
+        const remarks=[];
+        if(holidays.has(day))remarks.push('Holiday');
+        if(completed&&overtime>0)remarks.push('OT');
+        if(!completed)remarks.push('Missing time out');
+        else if(r.status!=='approved')remarks.push(statusText(status(r)));
+        return [day,p.employee_code,p.full_name,dtrClock(plannedStart,day),dtrClock(plannedEnd,day),dtrClock(r.time_in,day),dtrClock(r.time_out,day),completed?roundDtr(deducted):'',completed?roundDtr(worked):'',roundDtr(late),completed?roundDtr(overtime):'',remarks.join(' / ')||'Regular'];
+      })
+    ]);
+    toast(rows.length?'Daily time record CSV exported.':'No shifts in the selected period; exported headers only.');
+  };
+
   // Preserve the per-employee summary. The main payroll CSV is now one row per shift.
   $('export-payroll-summary').onclick=()=>{
     const rows=payrollRows();

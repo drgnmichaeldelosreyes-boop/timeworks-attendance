@@ -103,6 +103,30 @@ async function main(){
   el('export-payroll').onclick();
   const overnightCsv=await exportedBlob.text();
   assert.match(overnightCsv,/"2020-01-15 22:00:00","2020-01-16 06:00:00",8,"8h 00m 00s","Approved",85,8,680/);
+  // DTR uses the requested exact column order, with scheduled breaks and potential overtime.
+  const dtrDate='2020-01-16';
+  fixture.records.push({id:'dtr-example',user_id:'demo-admin',time_in:'2020-01-16T00:05:00Z',time_out:'2020-01-16T09:30:00Z',status:'approved',hourly_rate:75,in_method:'manual',out_method:'manual'},
+    {id:'dtr-open',user_id:'demo-staff',time_in:'2020-01-16T00:10:00Z',time_out:null,status:'pending',hourly_rate:85,in_method:'manual'});
+  storage.set('timeworks-demo-v1',JSON.stringify(fixture));
+  await el('refresh').onclick();
+  el('pay-from').value=dtrDate;el('pay-to').value=dtrDate;
+  el('dtr-start').value='08:00';el('dtr-end').value='17:00';el('dtr-break').value='60';el('dtr-holidays').value=dtrDate;
+  el('export-dtr').onclick();
+  assert.equal(exportedFilename,'timeworks-dtr.csv');
+  const dtr=(await exportedBlob.text()).trim().split('\r\n');
+  assert.equal(dtr[0],'"Date","Emp ID","Name","Shift Start","Shift End","Time In","Time Out","Break (mins)","Worked Hours","Late (mins)","Overtime (hrs)","Remarks"');
+  assert.equal(dtr[1],'"2020-01-16","EMP-001","Alex Reyes","08:00","17:00","08:05","17:30",60,8.42,5,0.5,"Holiday / OT"');
+  assert.equal(dtr[2],'"2020-01-16","EMP-002","Mia Cruz","08:00","17:00","08:10","","","",10,"","Holiday / Missing time out"');
+  // Invalid settings must not silently generate a misleading report.
+  const previousBlob=exportedBlob;
+  el('dtr-break').value='-1';el('export-dtr').onclick();assert.equal(exportedBlob,previousBlob);assert.match(el('toast').textContent,/break minutes/);
+  el('dtr-break').value='60';el('dtr-holidays').value='2020-02-30';el('export-dtr').onclick();assert.equal(exportedBlob,previousBlob);assert.match(el('toast').textContent,/holiday dates/);
+  // Overnight shifts keep their time-out date and calculate a seven-hour net shift.
+  el('pay-from').value=testDate;el('pay-to').value=testDate;
+  el('dtr-start').value='22:00';el('dtr-end').value='06:00';el('dtr-holidays').value='';
+  el('export-dtr').onclick();
+  const nightDtr=await exportedBlob.text();
+  assert.match(nightDtr,/"2020-01-15","EMP-002","Mia Cruz","22:00","2020-01-16 06:00","22:00","2020-01-16 06:00",60,7,0,0,"Regular"/);
   // Employee exports only their own rows, both detailed and summary.
   await el('demo-switch').onclick();el('export-payroll').onclick();
   const staffDetail=await exportedBlob.text();
@@ -110,6 +134,8 @@ async function main(){
   el('export-payroll-summary').onclick();
   const staffCsv=await exportedBlob.text();
   assert.match(staffCsv,/"EMP-002"/);assert.doesNotMatch(staffCsv,/"EMP-001"/);
-  console.log('PASS: demo logic, payroll summary and shift-detail CSV, Philippine time-in/out including overnight shifts, blank open time-out, approval-based pay and employee export isolation.');
+  el('export-dtr').onclick();
+  const staffDtr=await exportedBlob.text();assert.match(staffDtr,/"EMP-002"/);assert.doesNotMatch(staffDtr,/"EMP-001"/);
+  console.log('PASS: demo logic, payroll summary and shift-detail CSV, Philippine time-in/out including overnight shifts, blank open time-out, approval-based pay and employee export isolation, DTR exact columns, break deductions, lateness, overtime, holiday remarks, and invalid settings.');
 }
 main().catch(e=>{console.error(e);process.exitCode=1});
