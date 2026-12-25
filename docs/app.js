@@ -299,7 +299,7 @@
     $('face-status').className='pill '+(state.facePending?'pending':enrolled?'approved':'neutral');
     $('enroll').classList.toggle('hidden',enrolled||(cloud&&state.faceStoreError));
     $('enroll').disabled=enrolled||!cameraReady||state.busy||(cloud&&state.faceStoreError);
-    $('face-readiness').textContent=state.busy?'Working on face verification…':state.facePending?'Awaiting administrator approval. Refresh after approval.':state.faceStoreError?'Enrollment service unavailable. Refresh or contact your administrator.':!consent?'Confirm the face verification notice.':!cameraReady?'Enable the camera.':!enrolled?'Enroll your face with your administrator present.':'Ready for a live check. Select Time In or Time Out.';
+    $('face-readiness').textContent=state.busy?'Working on face verification…':state.facePending?'Awaiting administrator approval. Refresh after approval.':state.faceStoreError?'Enrollment service unavailable. Refresh or contact your administrator.':!consent?'Confirm the face verification notice.':!cameraReady?'Enable the camera.':!enrolled?'Enroll your face with your administrator present.':'Ready for a face snapshot. Select Time In or Time Out.';
   }
   function render(){
     $('profile-name').textContent=state.profile.full_name;
@@ -924,7 +924,7 @@
     }
     throw Error('Unable to save a compact face snapshot. Try again.');
   }
-  async function scanFace(enrolling=false){
+  async function scanFace(){
     if(!$('face-consent').checked||!state.stream||$('camera').readyState<2)throw Error('Enable your camera and confirm the verification notice first.');
     faceMessage('Loading face models and analyzing the camera locally…');await models();
     const camera=$('camera');
@@ -934,71 +934,19 @@
     frame.width=Math.max(1,Math.round(camera.videoWidth*scale));frame.height=Math.max(1,Math.round(camera.videoHeight*scale));
     const ctx=frame.getContext('2d');if(!ctx)throw Error('Camera image capture is unavailable.');
     ctx.drawImage(camera,0,0,frame.width,frame.height);
-    const detections=await faceapi.detectAllFaces(frame,new faceapi.TinyFaceDetectorOptions({inputSize:320,scoreThreshold:enrolling?.5:.65})).withFaceLandmarks().withFaceDescriptors();
+    const detections=await faceapi.detectAllFaces(frame,new faceapi.TinyFaceDetectorOptions({inputSize:320,scoreThreshold:.5})).withFaceLandmarks().withFaceDescriptors();
     if(detections.length!==1)throw Error('Exactly one face must be in the frame. Reposition yourself and try again.');
     const box=detections[0].detection.box;
-    if(box.width<(enrolling?70:90))throw Error('Move closer to the camera and try again.');
+    if(box.width<70)throw Error('Move closer to the camera and try again.');
     const sample=Array.from(detections[0].descriptor);
     if(sample.length!==128||!sample.every(Number.isFinite))throw Error('Face scan failed. Try again in good lighting.');
-    return {sample,frame,box,landmarks:detections[0].landmarks};
-  }
-  // Basic active motion challenge. It is deliberately not called certified liveness:
-  // browser-side landmarks and descriptors can be spoofed or bypassed.
-  const pointDistance=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
-  function motionMetrics(landmarks){
-    const points=landmarks?.positions;
-    if(!points||points.length!==68||!points.every(p=>Number.isFinite(p.x)&&Number.isFinite(p.y)))throw Error('Face landmarks unavailable. Try again in good lighting.');
-    const eye=(i)=>{
-      const width=pointDistance(points[i],points[i+3]);
-      return width>1?(pointDistance(points[i+1],points[i+5])+pointDistance(points[i+2],points[i+4]))/(2*width):NaN;
-    };
-    const left=(points[36].x+points[39].x)/2,right=(points[42].x+points[45].x)/2,span=right-left;
-    const ear=(eye(36)+eye(42))/2,yaw=(points[30].x-(left+right)/2)/span;
-    if(span<15||!Number.isFinite(ear)||!Number.isFinite(yaw))throw Error('Position your face straight in the camera and try again.');
-    return {ear,yaw};
+    return {sample,frame,box};
   }
   function showChallenge(text){$('live-challenge').textContent=text;$('live-challenge').classList.remove('hidden');}
   function hideChallenge(){$('live-challenge').textContent='';$('live-challenge').classList.add('hidden');}
   function requireMatch(sample,reference){
     const distance=Math.sqrt(sample.reduce((s,x,i)=>s+(x-reference[i])**2,0));
     if(!Number.isFinite(distance)||distance>.5)throw Error('Face comparison did not match. Try again or contact your administrator.');
-  }
-  async function runLiveChallenge(reference=null){
-    const identity=state.profile?.id,stream=state.stream;
-    const check=()=>{if(!state.profile||state.profile.id!==identity||state.view!=='clock'||!stream||state.stream!==stream||!$('face-consent').checked||$('camera').readyState<2)throw Error('Live face check cancelled.');};
-    const pause=()=>new Promise(resolve=>setTimeout(resolve,120));
-    showChallenge('Look straight at the camera with both eyes open.');
-    check();const initial=await scanFace();check();
-    if(reference)requireMatch(initial.sample,reference);
-    const enrolled=reference||initial.sample,base=motionMetrics(initial.landmarks);
-    if(base.ear<.16||Math.abs(base.yaw)>.36)throw Error('Start with both eyes open and face straight toward the camera.');
-    const random=crypto.getRandomValues(new Uint8Array(2)),dir=random[0]%2===0?1:-1;
-    // Preview is mirrored, so positive sensor x corresponds to preview left.
-    const turn=dir===1?'left':'right';
-    const steps=random[1]%2===0?['eyes','turn']:['turn','eyes'];
-    let latest=initial;
-    async function waitFor(prompt,predicate){
-      showChallenge(prompt);
-      const deadline=Date.now()+15000;
-      let consecutive=0;
-      for(let attempt=0;attempt<80&&Date.now()<deadline;attempt++){
-        await pause();check();
-        const frame=await scanFace();check();
-        requireMatch(frame.sample,enrolled);requireMatch(frame.sample,initial.sample);
-        const motion=motionMetrics(frame.landmarks);
-        consecutive=predicate(motion)?consecutive+1:0;
-        if(consecutive>=2){latest=frame;return;}
-      }
-      throw Error('Live face check timed out. Follow each movement and retry.');
-    }
-    for(let i=0;i<steps.length;i++){
-      const step=steps[i],prefix='Step '+(i+1)+' of 2 — ';
-      if(step==='eyes')await waitFor(prefix+'Close both eyes and hold until instructed.',m=>m.ear<Math.min(.17,base.ear*.65)&&Math.abs(m.yaw-base.yaw)<.18);
-      else await waitFor(prefix+'Gently turn your nose toward the '+turn+' side of the preview and hold.',m=>dir*(m.yaw-base.yaw)>.19&&m.ear>=Math.max(.15,base.ear*.72));
-      await waitFor('Return to looking straight at the camera with both eyes open.',m=>Math.abs(m.yaw-base.yaw)<.1&&m.ear>=Math.max(.15,base.ear*.78));
-    }
-    showChallenge('Motion check completed.');
-    return latest;
   }
   async function encryptTemplate(desc,account){
     const key=await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']);
@@ -1022,7 +970,7 @@
       // An earlier demo enrollment is locked too, even if the UI is stale.
       if(!cloud&&await vaultRead(key))throw Error('Already enrolled. Contact your administrator for a reset.');
       showChallenge("Look straight at the camera. Hold still for a moment.");
-      const {sample}=await scanFace(true);
+      const {sample}=await scanFace();
       if(state.view!=='clock'||!stream||stream!==state.stream||state.profile?.id!==identity||!$('face-consent').checked)throw Error('Enrollment was cancelled.');
       if(cloud){
         const saved=requireData(await state.client.rpc('enroll_face_once',{p_template:sample}));
@@ -1054,9 +1002,12 @@
       if(saved.approved!==true&&!isAdmin())throw Error('Awaiting administrator approval. Refresh after approval.');
       reference=await decryptTemplate(saved,key);enrollmentId=localEnrollmentId(saved);
     }
-    const {frame,box}=await runLiveChallenge(reference);
+    // Use one camera frame. Matching and the saved snapshot refer to that exact frame.
+    showChallenge('Look straight at the camera. Capturing snapshot…');
+    const {sample,frame,box}=await scanFace();
+    requireMatch(sample,reference);
     const photo=snapshotCrop(frame,box);
-    faceMessage('Face and motion check matched. Saving attendance snapshot.');return {photo,enrollmentId};
+    faceMessage('Face matched. Saving attendance snapshot.');return {photo,enrollmentId};
   }
   async function punch(action){
     if(state.busy)return;
