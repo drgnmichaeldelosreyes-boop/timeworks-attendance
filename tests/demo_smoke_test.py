@@ -49,7 +49,10 @@ try:
         expect(page.locator('#payroll-table')).to_contain_text('Draft gross pay')
         with page.expect_download() as download:
             page.locator('#export-payroll').click()
-        assert download.value.suggested_filename=='timeworks-draft-payroll.csv'
+        assert download.value.suggested_filename=='timeworks-detailed-payroll.csv'
+        with page.expect_download() as summary_download:
+            page.locator('#export-payroll-summary').click()
+        assert summary_download.value.suggested_filename=='timeworks-draft-payroll.csv'
         page.locator('#demo-switch').click()
         expect(page.locator('#profile-name')).to_have_text('Mia Cruz')
         expect(page.locator('[data-view=employees]')).to_be_hidden()

@@ -15,7 +15,7 @@ class Element {
   }
   addEventListener(t,fn){this.listeners[t]=fn}
   querySelector(){return new Element()}
-  showModal(){this.open=true} close(){this.open=false} click(){this.clicked=true}
+  showModal(){this.open=true} close(){this.open=false} click(){this.clicked=true;if(this.download)exportedFilename=this.download;}
   reset(){ for(const x of Object.values(this.elements||{})){x.value='';x.checked=false} }
 }
 const elements=Object.fromEntries([...html.matchAll(/id="([^"]+)"/g)].map(m=>[m[1],new Element(m[1])]));
@@ -25,7 +25,7 @@ elements['punch-method'].value='manual';
 const views=[...html.matchAll(/id="(view-[^"]+)"/g)].map(m=>elements[m[1]]);
 const nav=[...html.matchAll(/data-view="([^"]+)"/g)].map(m=>{const n=new Element();n.dataset.view=m[1];return n});
 const labels=[new Element(),new Element()], sidebar=new Element();
-const events={};const storage=new Map();let exportedBlob;
+const events={};const storage=new Map();let exportedBlob,exportedFilename;
 const captureURL={createObjectURL:blob=>{exportedBlob=blob;return "blob:payroll-test";},revokeObjectURL(){}};
 const document={
   getElementById:id=>{assert.ok(elements[id],'Unknown id '+id);return elements[id]},
@@ -80,15 +80,36 @@ async function main(){
   await el('refresh').onclick();
   assert.match(el('payroll-table').innerHTML,/11\.00 h/);
   assert.match(el('payroll-table').innerHTML,/8\.00 h/);
-  el('export-payroll').onclick();
+  el('export-payroll-summary').onclick();
+  assert.equal(exportedFilename,'timeworks-draft-payroll.csv');
   const csv=await exportedBlob.text();
   const [header,adminRow]=csv.trim().split('\r\n');
   assert.match(header,/"Total Recorded Hours \(decimal\)","Approved Payroll Hours \(decimal\)","Approved Payroll Time \(h m s\)","Pending Review Hours \(decimal\)","Rejected Hours \(decimal\)","Draft Gross PHP"/);
   assert.equal(adminRow,'"EMP-001","Alex Reyes","Administration","2020-01-15","2020-01-15",3,1,1,11,8,"8h 00m 00s",2,1,600');
-  // Employee exports only their own rows.
+  el('export-payroll').onclick();
+  assert.equal(exportedFilename,'timeworks-detailed-payroll.csv');
+  const detail=(await exportedBlob.text()).trim().split('\r\n');
+  assert.match(detail[0],/"Time In \(PHT\)","Time Out \(PHT\)","Worked Hours \(decimal\)"/);
+  assert.equal(detail.length,5);
+  const rowPrefix='"EMP-001","Alex Reyes","Administration","2020-01-15","2020-01-15","2020-01-15",';
+  assert.equal(detail[1],rowPrefix+'"2020-01-15 01:00:00","2020-01-15 09:00:00",8,"8h 00m 00s","Approved",75,8,600');
+  assert.equal(detail[2],rowPrefix+'"2020-01-15 09:00:00","2020-01-15 11:00:00",2,"2h 00m 00s","Pending review",75,0,0');
+  assert.equal(detail[3],rowPrefix+'"2020-01-15 11:00:00","2020-01-15 12:00:00",1,"1h 00m 00s","Rejected",75,0,0');
+  assert.equal(detail[4],rowPrefix+'"2020-01-15 12:00:00","","","","Clocked in",75,0,0');
+  // UTC timestamps across midnight must display the correct Philippine day and be attributed to the time-in date.
+  fixture.records.push({id:'overnight',user_id:'demo-staff',time_in:'2020-01-15T14:00:00Z',time_out:'2020-01-15T22:00:00Z',status:'approved',hourly_rate:85,in_method:'manual',out_method:'manual'});
+  storage.set('timeworks-demo-v1',JSON.stringify(fixture));
+  await el('refresh').onclick();
+  el('export-payroll').onclick();
+  const overnightCsv=await exportedBlob.text();
+  assert.match(overnightCsv,/"2020-01-15 22:00:00","2020-01-16 06:00:00",8,"8h 00m 00s","Approved",85,8,680/);
+  // Employee exports only their own rows, both detailed and summary.
   await el('demo-switch').onclick();el('export-payroll').onclick();
+  const staffDetail=await exportedBlob.text();
+  assert.match(staffDetail,/"EMP-002"/);assert.doesNotMatch(staffDetail,/"EMP-001"/);
+  el('export-payroll-summary').onclick();
   const staffCsv=await exportedBlob.text();
   assert.match(staffCsv,/"EMP-002"/);assert.doesNotMatch(staffCsv,/"EMP-001"/);
-  console.log('PASS: demo logic and payroll CSV numeric hours; approved, pending, rejected and open shifts are separated, salary uses approved hours only; employee export stays private.');
+  console.log('PASS: demo logic, payroll summary and shift-detail CSV, Philippine time-in/out including overnight shifts, blank open time-out, approval-based pay and employee export isolation.');
 }
 main().catch(e=>{console.error(e);process.exitCode=1});

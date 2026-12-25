@@ -63,7 +63,7 @@ values ('AUTH_USER_UUID', 'EMP-001', 'Company Administrator', 'Administration', 
 - In Time clock, choose manual attendance or optional local face verification. For face verification, choose consent, enable your camera, choose an enrollment passphrase (at least eight characters), enroll your own face, then unlock the template with the same passphrase for each face-based punch. An authorized supervisor should verify enrollment independently. You may delete the encrypted template from Settings at any time. If lost, use manual attendance or re-enroll with supervision.
 - Select Time in to begin a shift and Time out to close it. Cloud punches are recorded at PostgreSQL server time. Only one open shift per person is permitted.
 - Admin: Attendance → review completed pending shifts individually. Review evidence and exceptions before approval. Approved shifts count toward the draft payroll; rejected and open shifts do not.
-- Payroll → select date range. Employee rates are captured at time-in, so later rate changes do not retroactively change recorded shifts. Export attendance and draft gross estimates as CSV.
+- Payroll → select date range. Employee rates are captured at time-in, so later rate changes do not retroactively change recorded shifts. Export payroll CSV for one row per shift, including full Time In and Time Out timestamps in Asia/Manila, worked hours, approval status, captured hourly rate and draft gross estimate. Export summary CSV for employee-level totals rounded to cents. On the detail export, open shifts have blank time-out and worked hours, and only approved completed shifts contribute to draft gross pay.
 
 ## Payroll definition and limitations
 

@@ -266,17 +266,40 @@
     const link=document.createElement('a');link.href=URL.createObjectURL(blob);link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000);
   }
   $('export-attendance').onclick=()=>download('timeworks-attendance.csv',[['Employee ID','Employee','Date (Manila)','Time In (ISO)','Time Out (ISO)','Hours','Status','In method','Out method'],...filteredRecords().map(r=>[person(r.user_id).employee_code,person(r.user_id).full_name,dateKey(r.time_in),r.time_in,r.time_out,r.time_out?dur(r).toFixed(4):'',statusText(status(r)),r.in_method,r.out_method])]);
-  $('export-payroll').onclick=()=>{
+  const decimalHours=v=>Number(v.toFixed(4));
+  const totalTime=v=>{const seconds=Math.round(v*3600);return Math.floor(seconds/3600)+'h '+String(Math.floor(seconds%3600/60)).padStart(2,'0')+'m '+String(seconds%60).padStart(2,'0')+'s';};
+  const phtStamp=d=>{
+    if(!d)return '';
+    const parts=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:TZ,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}).formatToParts(new Date(d)).filter(p=>p.type!=='literal').map(p=>[p.type,p.value]));
+    return parts.year+'-'+parts.month+'-'+parts.day+' '+parts.hour+':'+parts.minute+':'+parts.second;
+  };
+  // Preserve the per-employee summary. The main payroll CSV is now one row per shift.
+  $('export-payroll-summary').onclick=()=>{
     const rows=payrollRows();
     const from=$('pay-from').value,to=$('pay-to').value;
     if(!from||!to||from>to){toast('Select a valid pay period.');return;}
-    const decimalHours=v=>Number(v.toFixed(4));
-    const totalTime=v=>{const seconds=Math.round(v*3600);return Math.floor(seconds/3600)+'h '+String(Math.floor(seconds%3600/60)).padStart(2,'0')+'m '+String(seconds%60).padStart(2,'0')+'s';};
     download('timeworks-draft-payroll.csv',[
       ['Employee ID','Employee','Department','Period Start','Period End','Completed Shifts','Approved Shifts','Open Shifts','Total Recorded Hours (decimal)','Approved Payroll Hours (decimal)','Approved Payroll Time (h m s)','Pending Review Hours (decimal)','Rejected Hours (decimal)','Draft Gross PHP'],
       ...rows.map(r=>[r.p.employee_code,r.p.full_name,r.p.department,from,to,r.completedShifts,r.shifts,r.openShifts,decimalHours(r.recordedHours),decimalHours(r.h),totalTime(r.h),decimalHours(r.pendingHours),decimalHours(r.rejectedHours),r.pay])
     ]);
-    toast('Payroll CSV exported with recorded and approved hours.');
+    toast('Payroll summary CSV exported.');
+  };
+  $('export-payroll').onclick=()=>{
+    const from=$('pay-from').value,to=$('pay-to').value;
+    if(!from||!to||from>to){toast('Select a valid pay period.');return;}
+    // A shift's Philippine time-in date determines its period; overnight time-outs retain their actual date.
+    const rows=state.records.filter(r=>(isAdmin()||r.user_id===state.profile?.id)&&dateKey(r.time_in)>=from&&dateKey(r.time_in)<=to)
+      .sort((a,b)=>person(a.user_id).employee_code.localeCompare(person(b.user_id).employee_code)||new Date(a.time_in)-new Date(b.time_in)||String(a.id).localeCompare(String(b.id)));
+    download('timeworks-detailed-payroll.csv',[
+      ['Employee ID','Employee','Department','Period Start','Period End','Shift Date (PHT)','Time In (PHT)','Time Out (PHT)','Worked Hours (decimal)','Worked Time (h m s)','Attendance Status','Hourly Rate PHP (at time-in)','Approved Payroll Hours (decimal)','Draft Gross PHP (before period rounding)'],
+      ...rows.map(r=>{
+        const p=person(r.user_id), completed=!!r.time_out, elapsed=dur(r), approved=completed&&r.status==='approved';
+        const rate=Number(r.hourly_rate);
+        // Preserve the existing summary's period-level rounding rather than rounding each shift to cents.
+        return [p.employee_code,p.full_name,p.department,from,to,dateKey(r.time_in),phtStamp(r.time_in),phtStamp(r.time_out),completed?decimalHours(elapsed):'',completed?totalTime(elapsed):'',statusText(status(r)),rate,approved?decimalHours(elapsed):0,approved?Number((elapsed*rate).toFixed(6)):0];
+      })
+    ]);
+    toast(rows.length?'Detailed payroll CSV exported with Time In and Time Out.':'No shifts in the selected period; exported headers only.');
   };
 
   async function reviewShift(id,verdict,btn){
