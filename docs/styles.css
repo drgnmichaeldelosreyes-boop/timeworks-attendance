@@ -139,3 +139,26 @@ dialog{max-height:calc(100vh - 24px);max-height:calc(100dvh - 24px);overflow:aut
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;transition:none!important}}
 
 .face-required{background:#f6f8fc;border:1px solid var(--line);border-radius:10px;padding:12px}.face-required p{margin:8px 0 0;font-size:13px}
+
+/* Administrator attendance evidence: one matched face crop per punch. */
+.present-panel{margin-bottom:20px}
+.present-panel .panel-head .actions{gap:8px;justify-content:flex-end}
+.present-panel td{vertical-align:middle}
+.present-person{display:grid;gap:5px}
+.present-person>.muted{font-size:11px}
+.snapshot-cell{display:flex;align-items:center;gap:10px;min-width:0}
+.snapshot-button,.snapshot-missing{width:76px;height:76px;flex-shrink:0;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:#edf1f7;padding:0}
+.snapshot-button img{width:100%;height:100%;display:block;object-fit:cover}
+.snapshot-button:hover{border-color:var(--brand)}
+.snapshot-missing{display:grid;place-items:center;text-align:center;color:var(--muted);font-size:11px}
+.snapshot-cell strong{font-size:13px;white-space:normal;overflow-wrap:anywhere}
+.present-status{display:grid;gap:5px;justify-items:start}
+.snapshot-modal img{width:min(100%,320px);aspect-ratio:1;object-fit:contain;display:block;margin:auto;border-radius:12px;background:#edf1f7}
+.snapshot-modal p{margin:0;text-align:center;color:var(--muted);overflow-wrap:anywhere}
+@media(max-width:700px){
+  .present-panel .panel-head{flex-wrap:wrap}
+  .present-panel .panel-head .actions{width:100%;justify-content:space-between}
+  .snapshot-cell{flex-direction:column;align-items:flex-start;gap:5px}
+  .snapshot-button,.snapshot-missing{width:min(100%,112px);height:auto;aspect-ratio:1}
+  .present-panel td[data-label="Attendance status"]{grid-column:1/-1}
+}

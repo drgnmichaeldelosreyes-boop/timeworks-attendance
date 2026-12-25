@@ -2,6 +2,15 @@
 -- Preserves all historical records and pending approvals. Requires current TimeWorks schema.
 -- New site punches must claim local_face. A client method label is NOT proof of a biometric match.
 begin;
+-- This historical upgrade is superseded by present_snapshots_upgrade.sql.
+-- Refuse to reinstall the old no-photo RPC after the snapshot upgrade.
+do $$
+begin
+  if to_regclass('public.attendance_snapshots') is not null then
+    raise exception 'Snapshot upgrade is already installed; do not run this historical upgrade';
+  end if;
+end $$;
+
 create or replace function public.record_punch(p_action text,p_method text)
 returns public.attendance
 language plpgsql security definer set search_path = ''

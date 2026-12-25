@@ -16,7 +16,7 @@ try:
         page.add_init_script("""window.faceapi={
           nets:Object.fromEntries(['tinyFaceDetector','faceLandmark68Net','faceRecognitionNet'].map(k=>[k,{loadFromUri:async()=>{}}])),
           TinyFaceDetectorOptions:function(){},
-          detectAllFaces:()=>({withFaceLandmarks:()=>({withFaceDescriptors:async()=>[{detection:{box:{width:120}},descriptor:Array(128).fill(0.01)}]})})
+          detectAllFaces:()=>({withFaceLandmarks:()=>({withFaceDescriptors:async()=>[{detection:{box:{x:80,y:60,width:120,height:120}},descriptor:Array(128).fill(0.01)}]})})
         };""")
         def unlock_face():
             page.locator('#face-passphrase').fill('test-password')
@@ -33,6 +33,7 @@ try:
         page.goto('http://127.0.0.1:'+str(server.server_port))
         expect(page.locator('#app')).to_be_visible()
         expect(page.locator('#metrics .metric')).to_have_count(4)
+        expect(page.locator('#present-panel')).to_be_visible()
         page.screenshot(path='/tmp/timeworks-desktop.png',full_page=True)
         page.locator('[data-view=clock]').click()
         expect(page.locator('#time-in')).to_be_disabled()
@@ -46,6 +47,11 @@ try:
         expect(page.locator('#time-out')).to_be_enabled()
         page.locator('#time-out').click()
         expect(page.locator('#punch-message')).to_contain_text('Time out recorded')
+        page.locator('[data-view=dashboard]').click()
+        expect(page.locator('#present-table img').first).to_be_visible()
+        page.locator('#present-table [data-photo-kind=out]').first.click()
+        expect(page.locator('#snapshot-dialog')).to_be_visible()
+        page.locator('#snapshot-close').click()
         page.locator('[data-view=records]').click()
         page.locator('#record-search').fill('Alex Reyes')
         page.locator('#record-status').select_option('pending')
@@ -75,6 +81,8 @@ try:
         assert summary_download.value.suggested_filename=='timeworks-draft-payroll.csv'
         page.locator('#demo-switch').click()
         expect(page.locator('#profile-name')).to_have_text('Mia Cruz')
+        expect(page.locator('#present-panel')).to_be_hidden()
+        expect(page.locator('#present-table img')).to_have_count(0)
         expect(page.locator('[data-view=employees]')).to_be_hidden()
         page.locator('[data-view=records]').click()
         expect(page.locator('#records-table')).not_to_contain_text('Alex Reyes')

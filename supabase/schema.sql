@@ -69,10 +69,25 @@ using (id=(select auth.uid()) or (select private.is_admin()));
 create policy attendance_read on public.attendance for select to authenticated
 using (((select private.is_active()) and user_id=(select auth.uid())) or (select private.is_admin()));
 
--- Server owns timestamps and rates. The local_face label is a client
--- assertion only, never a verified biometric proof. All shifts start pending.
--- Legacy manual labels are retained in historical records, but new punches reject manual.
-create function public.record_punch(p_action text,p_method text)
+-- Private attendance snapshots, not biometric templates. Restrict photos to active admins.
+create table public.attendance_snapshots (
+  attendance_id uuid not null references public.attendance(id) on delete cascade,
+  punch text not null check (punch in ('in','out')),
+  photo_b64 text not null check (char_length(photo_b64) between 8 and 100000),
+  captured_at timestamptz not null,
+  primary key (attendance_id,punch)
+);
+create index attendance_snapshots_expiry on public.attendance_snapshots(captured_at);
+alter table public.attendance_snapshots enable row level security;
+revoke all on public.attendance_snapshots from public,anon,authenticated;
+grant select on public.attendance_snapshots to authenticated;
+create policy attendance_snapshots_admin_read on public.attendance_snapshots
+for select to authenticated
+using ((select private.is_admin()) and captured_at >= now()-interval '7 days');
+
+-- Server owns timestamps and rates. A client face-match assertion and photo are
+-- not proof of identity or liveness. All shifts start pending.
+create function public.record_punch_with_photo(p_action text,p_method text,p_photo_b64 text)
 returns public.attendance
 language plpgsql security definer set search_path = ''
 as $$
@@ -80,10 +95,18 @@ declare
   v_profile public.profiles%rowtype;
   v_shift public.attendance%rowtype;
   v_now timestamptz;
+  v_image bytea;
 begin
   if auth.uid() is null then raise exception 'Authentication required'; end if;
   if p_action is null or p_action not in ('in','out') then raise exception 'Invalid punch action'; end if;
   if p_method is distinct from 'local_face' then raise exception 'Face verification method required'; end if;
+  if p_photo_b64 is null or char_length(p_photo_b64) not between 8 and 100000
+    or p_photo_b64 !~ '^[A-Za-z0-9+/]+={0,2}$' then raise exception 'A compact JPEG snapshot is required'; end if;
+  v_image := decode(p_photo_b64,'base64');
+  if octet_length(v_image)<4 then raise exception 'Invalid JPEG snapshot'; end if;
+  if get_byte(v_image,0)<>255 or get_byte(v_image,1)<>216
+    or get_byte(v_image,octet_length(v_image)-2)<>255
+    or get_byte(v_image,octet_length(v_image)-1)<>217 then raise exception 'Invalid JPEG snapshot'; end if;
   -- Lock profile to serialize concurrent punches from multiple devices.
   select * into v_profile from public.profiles where id=auth.uid() for update;
   if not found or not v_profile.active then raise exception 'Inactive or unregistered employee'; end if;
@@ -98,6 +121,11 @@ begin
     update public.attendance set time_out=v_now,out_method=p_method where id=v_shift.id
     returning * into v_shift;
   end if;
+  -- Store the attendance and its photo atomically. No photo is returned to the caller.
+  insert into public.attendance_snapshots(attendance_id,punch,photo_b64,captured_at)
+  values(v_shift.id,p_action,p_photo_b64,v_now);
+  -- Access expires at seven days; remove expired rows at the next successful punch.
+  delete from public.attendance_snapshots where captured_at < v_now-interval '7 days';
   return v_shift;
 end; $$;
 
@@ -149,10 +177,10 @@ begin
   return v_row;
 end; $$;
 
-revoke all on function public.record_punch(text,text),public.review_attendance(uuid,text),
+revoke all on function public.record_punch_with_photo(text,text,text),public.review_attendance(uuid,text),
   public.create_employee(uuid,text,text,text,numeric,boolean),public.update_employee(uuid,text,text,text,numeric,boolean)
 from public,anon,authenticated;
-grant execute on function public.record_punch(text,text),public.review_attendance(uuid,text),
+grant execute on function public.record_punch_with_photo(text,text,text),public.review_attendance(uuid,text),
   public.create_employee(uuid,text,text,text,numeric,boolean),public.update_employee(uuid,text,text,text,numeric,boolean)
 to authenticated;
 commit;
