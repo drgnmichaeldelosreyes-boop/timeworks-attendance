@@ -25,7 +25,8 @@ elements['punch-method'].value='manual';
 const views=[...html.matchAll(/id="(view-[^"]+)"/g)].map(m=>elements[m[1]]);
 const nav=[...html.matchAll(/data-view="([^"]+)"/g)].map(m=>{const n=new Element();n.dataset.view=m[1];return n});
 const labels=[new Element(),new Element()], sidebar=new Element();
-const events={};const storage=new Map();
+const events={};const storage=new Map();let exportedBlob;
+const captureURL={createObjectURL:blob=>{exportedBlob=blob;return "blob:payroll-test";},revokeObjectURL(){}};
 const document={
   getElementById:id=>{assert.ok(elements[id],'Unknown id '+id);return elements[id]},
   querySelector:s=>sidebar,querySelectorAll:s=>s==='.view'?views:s==='[data-view]'?nav:s==='.clock-date'?labels:[],
@@ -33,7 +34,7 @@ const document={
   createElement:()=>new Element(),head:{append(){}}
 };
 const localStorage={getItem:key=>storage.get(key)??null,setItem:(key,val)=>storage.set(key,val),removeItem:key=>storage.delete(key)};
-const context={document,window:{TIMEWORKS_CONFIG:{},scrollTo(){},addEventListener(){}},localStorage,crypto:{randomUUID,subtle:webcrypto.subtle,getRandomValues:arr=>webcrypto.getRandomValues(arr)},navigator:{},setTimeout:()=>0,clearTimeout(){},setInterval:()=>0,confirm:()=>true,Intl,Date,JSON,console,Blob,URL,btoa,atob,TextEncoder,TextDecoder};
+const context={document,window:{TIMEWORKS_CONFIG:{},scrollTo(){},addEventListener(){}},localStorage,crypto:{randomUUID,subtle:webcrypto.subtle,getRandomValues:arr=>webcrypto.getRandomValues(arr)},navigator:{},setTimeout:()=>0,clearTimeout(){},setInterval:()=>0,confirm:()=>true,Intl,Date,JSON,console,Blob,URL:captureURL,btoa,atob,TextEncoder,TextDecoder};
 vm.createContext(context);vm.runInContext(source,context);
 const flush=()=>new Promise(r=>setImmediate(r));
 const el=id=>elements[id];
@@ -68,6 +69,26 @@ async function main(){
   await el('time-out').onclick();assert.match(el('punch-message').textContent,/Time out recorded/);
   const d=JSON.parse(storage.get('timeworks-demo-v1'));assert.equal(d.people.length,7);
   assert.ok(d.records.find(x=>x.user_id==='demo-staff'&&x.time_out));
-  console.log('PASS: demo startup, server-independent punch logic, duplicate prevention in UI, approval, filtering, employee creation, payroll table, role isolation, and persistence.');
+  // Payroll CSV regression: completed approved/pending/rejected shifts plus an open shift.
+  await el('demo-switch').onclick();
+  const fixture=JSON.parse(storage.get('timeworks-demo-v1'));
+  const testDate='2020-01-15';
+  const makeShift=(id,inAt,outAt,status)=>({id,user_id:'demo-admin',time_in:testDate+'T'+inAt+':00+08:00',time_out:outAt?testDate+'T'+outAt+':00+08:00':null,status,hourly_rate:75,in_method:'manual',out_method:outAt?'manual':null});
+  fixture.records.push(makeShift('test-approved','01:00','09:00','approved'),makeShift('test-pending','09:00','11:00','pending'),makeShift('test-rejected','11:00','12:00','rejected'),makeShift('test-open','12:00',null,'pending'));
+  storage.set('timeworks-demo-v1',JSON.stringify(fixture));
+  el('pay-from').value=testDate;el('pay-to').value=testDate;
+  await el('refresh').onclick();
+  assert.match(el('payroll-table').innerHTML,/11\.00 h/);
+  assert.match(el('payroll-table').innerHTML,/8\.00 h/);
+  el('export-payroll').onclick();
+  const csv=await exportedBlob.text();
+  const [header,adminRow]=csv.trim().split('\r\n');
+  assert.match(header,/"Total Recorded Hours \(decimal\)","Approved Payroll Hours \(decimal\)","Approved Payroll Time \(h m s\)","Pending Review Hours \(decimal\)","Rejected Hours \(decimal\)","Draft Gross PHP"/);
+  assert.equal(adminRow,'"EMP-001","Alex Reyes","Administration","2020-01-15","2020-01-15",3,1,1,11,8,"8h 00m 00s",2,1,600');
+  // Employee exports only their own rows.
+  await el('demo-switch').onclick();el('export-payroll').onclick();
+  const staffCsv=await exportedBlob.text();
+  assert.match(staffCsv,/"EMP-002"/);assert.doesNotMatch(staffCsv,/"EMP-001"/);
+  console.log('PASS: demo logic and payroll CSV numeric hours; approved, pending, rejected and open shifts are separated, salary uses approved hours only; employee export stays private.');
 }
 main().catch(e=>{console.error(e);process.exitCode=1});

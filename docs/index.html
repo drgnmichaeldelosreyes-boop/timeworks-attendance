@@ -8,7 +8,7 @@
   <title>TimeWorks | Attendance & Payroll</title>
   <link rel="stylesheet" href="styles.css">
   <script defer src="config.js"></script>
-  <script defer src="app.js"></script>
+  <script defer src="app.js?v=20261225-payroll-hours"></script>
 </head>
 <body>
 <div id="login" class="login-wrap hidden">
@@ -70,7 +70,7 @@
         <div class="heading"><div><div class="eyebrow">COMPENSATION</div><h1>Payroll estimate</h1><p>Calculate draft regular gross pay from approved shifts and employee rates.</p></div><button id="export-payroll" class="btn outline">↓ Export payroll CSV</button></div>
         <div class="banner warning"><b>Draft only</b><span>No overtime, holiday premiums, breaks, statutory deductions or minimum-wage checks are included. Review before payment.</span></div>
         <div class="metrics" id="payroll-metrics"></div>
-        <section class="panel"><div class="filters"><label>Period start<input id="pay-from" type="date" required></label><label>Period end<input id="pay-to" type="date" required></label></div><div id="payroll-table" class="table-wrap"></div><p class="fine">Hours are assigned to the shift's time-in date (Philippine time). Rates are captured at time-in; all approved elapsed time is included. Correct or review unusual shifts before payroll.</p></section>
+        <section class="panel"><div class="filters"><label>Period start<input id="pay-from" type="date" required></label><label>Period end<input id="pay-to" type="date" required></label></div><div id="payroll-table" class="table-wrap"></div><p class="fine">Recorded hours include all completed shifts, including pending and rejected shifts. Only approved hours contribute to draft gross pay. Open shifts are not counted until time-out. Hours are assigned to the shift's time-in date (Philippine time). Rates are captured at time-in; review unusual shifts before payroll.</p></section>
       </section>
       <section id="view-settings" class="view hidden">
         <div class="heading"><div><div class="eyebrow">WORKSPACE</div><h1>Settings</h1><p>Manage your account, database connection and local enrollment.</p></div></div>

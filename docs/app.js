@@ -142,8 +142,21 @@
     const from=$('pay-from').value,to=$('pay-to').value;
     if(!from||!to||from>to)return [];
     return state.people.map(p=>{
-      const rows=state.records.filter(r=>r.user_id===p.id&&r.status==='approved'&&r.time_out&&dateKey(r.time_in)>=from&&dateKey(r.time_in)<=to);
-      return {p,shifts:rows.length,h:rows.reduce((n,r)=>n+dur(r),0),pay:Math.round(rows.reduce((n,r)=>n+dur(r)*Number(r.hourly_rate),0)*100)/100};
+      const period=state.records.filter(r=>r.user_id===p.id&&dateKey(r.time_in)>=from&&dateKey(r.time_in)<=to);
+      const completed=period.filter(r=>r.time_out);
+      const approved=completed.filter(r=>r.status==='approved');
+      const sumHours=rows=>rows.reduce((n,r)=>n+dur(r),0);
+      return {
+        p,
+        shifts:approved.length,
+        completedShifts:completed.length,
+        openShifts:period.filter(r=>!r.time_out).length,
+        recordedHours:sumHours(completed),
+        h:sumHours(approved),
+        pendingHours:sumHours(completed.filter(r=>r.status==='pending')),
+        rejectedHours:sumHours(completed.filter(r=>r.status==='rejected')),
+        pay:Math.round(approved.reduce((n,r)=>n+dur(r)*Number(r.hourly_rate),0)*100)/100
+      };
     });
   }
   function renderPayroll(){
@@ -152,10 +165,10 @@
     $('payroll-metrics').innerHTML=[
       metric('Employees in estimate',rows.filter(r=>r.shifts).length,'With approved shifts','♙'),
       metric('Approved shifts',rows.reduce((n,r)=>n+r.shifts,0),'Completed and reviewed','✓'),
-      metric('Total elapsed hours',hours(rows.reduce((n,r)=>n+r.h,0)),'Selected pay period','◷'),
+      metric('Approved payroll hours',hours(rows.reduce((n,r)=>n+r.h,0)),'Selected pay period','◷'),
       metric('Draft gross salary',money(rows.reduce((n,r)=>n+r.pay,0)),'Before deductions','₱')
     ].join('');
-    $('payroll-table').innerHTML=valid?table(['Employee','Department','Approved shifts','Hours','Draft gross pay'],rows.map(r=>[personCell(r.p),esc(r.p.department),String(r.shifts),hours(r.h),'<b>'+money(r.pay)+'</b>'])):'<div class="empty">Select a valid date range.</div>';
+    $('payroll-table').innerHTML=valid?table(['Employee','Department','Approved shifts','Recorded hours','Approved hours','Pending hours','Rejected hours','Open shifts','Draft gross pay'],rows.map(r=>[personCell(r.p),esc(r.p.department),String(r.shifts),hours(r.recordedHours),hours(r.h),hours(r.pendingHours),hours(r.rejectedHours),String(r.openShifts),'<b>'+money(r.pay)+'</b>'])):'<div class="empty">Select a valid date range.</div>';
   }
   function renderClock(){
     const open=!!openShift(), enabled=state.profile.active;
@@ -247,13 +260,24 @@
   ['pay-from','pay-to'].forEach(id=>$(id).addEventListener('input',renderPayroll));
 
   // CSV cells are formula-safe, quoted and UTF-8 encoded.
-  function csvCell(v){let s=String(v??'');if(/^[\s]*[=+\-@\t\r]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"';}
+  function csvCell(v){if(typeof v==='number')return Number.isFinite(v)?String(v):'';let s=String(v??'');if(/^[\s]*[=+\-@\t\r]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"';}
   function download(name,rows){
     const blob=new Blob(['\ufeff'+rows.map(row=>row.map(csvCell).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'});
     const link=document.createElement('a');link.href=URL.createObjectURL(blob);link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000);
   }
   $('export-attendance').onclick=()=>download('timeworks-attendance.csv',[['Employee ID','Employee','Date (Manila)','Time In (ISO)','Time Out (ISO)','Hours','Status','In method','Out method'],...filteredRecords().map(r=>[person(r.user_id).employee_code,person(r.user_id).full_name,dateKey(r.time_in),r.time_in,r.time_out,r.time_out?dur(r).toFixed(4):'',statusText(status(r)),r.in_method,r.out_method])]);
-  $('export-payroll').onclick=()=>{const rows=payrollRows();if(!$('pay-from').value||!$('pay-to').value||$('pay-from').value>$('pay-to').value){toast('Select a valid pay period.');return;}download('timeworks-draft-payroll.csv',[['Employee ID','Employee','Period Start','Period End','Approved Shifts','Elapsed Hours','Draft Gross PHP'],...rows.map(r=>[r.p.employee_code,r.p.full_name,$('pay-from').value,$('pay-to').value,r.shifts,r.h.toFixed(4),r.pay.toFixed(2)])]);};
+  $('export-payroll').onclick=()=>{
+    const rows=payrollRows();
+    const from=$('pay-from').value,to=$('pay-to').value;
+    if(!from||!to||from>to){toast('Select a valid pay period.');return;}
+    const decimalHours=v=>Number(v.toFixed(4));
+    const totalTime=v=>{const seconds=Math.round(v*3600);return Math.floor(seconds/3600)+'h '+String(Math.floor(seconds%3600/60)).padStart(2,'0')+'m '+String(seconds%60).padStart(2,'0')+'s';};
+    download('timeworks-draft-payroll.csv',[
+      ['Employee ID','Employee','Department','Period Start','Period End','Completed Shifts','Approved Shifts','Open Shifts','Total Recorded Hours (decimal)','Approved Payroll Hours (decimal)','Approved Payroll Time (h m s)','Pending Review Hours (decimal)','Rejected Hours (decimal)','Draft Gross PHP'],
+      ...rows.map(r=>[r.p.employee_code,r.p.full_name,r.p.department,from,to,r.completedShifts,r.shifts,r.openShifts,decimalHours(r.recordedHours),decimalHours(r.h),totalTime(r.h),decimalHours(r.pendingHours),decimalHours(r.rejectedHours),r.pay])
+    ]);
+    toast('Payroll CSV exported with recorded and approved hours.');
+  };
 
   async function reviewShift(id,verdict,btn){
     if(!confirm(verdict==='approved'?'Approve this completed shift for draft payroll?':'Reject this completed shift? It will not be included in draft payroll.'))return;
