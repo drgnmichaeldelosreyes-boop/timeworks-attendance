@@ -22,6 +22,14 @@ assert.match(schema,/vault\.create_secret/);
 assert.match(schema,/revoke all on vault\.secrets/);
 assert.match(schema,/create (?:or replace )?function public\.reset_face_enrollment/);
 assert.doesNotMatch(html,/id="clear-face"|id="settings-clear-face"/);
+const shiftSql=fs.readFileSync(path.join(__dirname,'../supabase/shift_schedules_upgrade.sql'),'utf8');
+const shiftBlock=sql=>sql.slice(sql.indexOf('-- Employee schedules and immutable schedule-at-Time-In snapshots.'),sql.indexOf('\ncommit;',sql.indexOf('-- Employee schedules and immutable schedule-at-Time-In snapshots.'))).trim();
+assert.equal(shiftBlock(schema),shiftBlock(shiftSql));
+assert.match(shiftSql,/create trigger capture_attendance_schedule before insert on public\.attendance/);
+assert.match(shiftSql,/if auth\.uid\(\) is null or not private\.is_admin\(\) then/);
+assert.match(shiftSql,/grant execute on function public\.create_employee_with_schedule/);
+assert.doesNotMatch(shiftSql,/update public\.attendance set/);
+
 assert.ok(html.indexOf('id="time-in"')>html.indexOf('id="camera"')&&html.indexOf('id="time-out"')<html.indexOf('class="panel punch-panel"'));
 
 class Element {
@@ -147,7 +155,7 @@ async function main(){
   observedVector=Array(128).fill(0.01);observedCount=2;await el('time-in').onclick();assert.match(el('punch-message').textContent,/Exactly one face/);
   observedCount=1;await el('time-in').onclick();assert.match(el('punch-message').textContent,/Time in recorded/);assert.equal(el('time-in').disabled,true);
   let demo=JSON.parse(storage.get('timeworks-demo-v1'));
-  const shift=demo.records.find(r=>r.user_id==='demo-admin'&&!r.time_out);assert.ok(shift);assert.equal(shift.in_method,'local_face');
+  const shift=demo.records.find(r=>r.user_id==='demo-admin'&&!r.time_out);assert.ok(shift);assert.equal(shift.in_method,'local_face');assert.equal(shift.shift_start,'08:30');assert.equal(shift.shift_end,'17:30');assert.equal(shift.break_minutes,60);
   assert.equal(demo.photos.length,1);assert.equal(demo.photos[0].attendance_id,shift.id);assert.equal(demo.photos[0].punch,'in');
   assert.match(el('present-table').innerHTML,/data:image\/jpeg;base64,/);assert.match(el('present-table').innerHTML,/Alex Reyes/);
   assert.equal(el('time-out').disabled,false);
@@ -253,8 +261,45 @@ async function main(){
   el('export-dtr').onclick();
   const nightDtr=await exportedBlob.text();
   assert.match(nightDtr,/"2020-01-15","EMP-002","Mia Cruz","22:00","2020-01-16 06:00","22:00","2020-01-16 06:00",60,7,0,0,"Regular"/);
+  // Set a department-wide schedule, then individually edit an employee.
+  clickNav('settings');assert.match(el('shift-department').innerHTML,/Warehouse/);
+  el('shift-department').value='Warehouse';el('shift-preset').value='warehouse';el('shift-preset').onchange();
+  assert.equal(el('shift-start').value,'07:30');assert.equal(el('shift-end').value,'16:30');
+  el('shift-start').value='10:00';el('shift-end').value='10:00';
+  await el('department-shift-form').onsubmit({preventDefault(){}});
+  assert.match(el('shift-error').textContent,/valid start and end/);
+  el('shift-preset').onchange();
+  await el('department-shift-form').onsubmit({preventDefault(){}});
+  let updated=JSON.parse(storage.get('timeworks-demo-v1'));
+  assert.ok(updated.people.filter(p=>p.department==='Warehouse').every(p=>p.shift_start==='07:30'&&p.shift_end==='16:30'));
+  assert.equal(updated.people.find(p=>p.id==='demo-admin').shift_start,'08:30');
+  clickNav('employees');assert.match(el('employees-table').innerHTML,/07:30–16:30/);
+  events.click({target:{closest:s=>s==='[data-edit]'?{dataset:{edit:'demo-admin'}}:null}});
+  assert.equal(el('employee-shift-preset').value,'office');
+  el('employee-shift-start').value='09:00';el('employee-shift-end').value='18:00';el('employee-shift-start').oninput();
+  assert.equal(el('employee-shift-preset').value,'custom');
+  await el('employee-form').onsubmit({preventDefault(){},target:el('employee-form')});
+  updated=JSON.parse(storage.get('timeworks-demo-v1'));
+  assert.equal(updated.people.find(p=>p.id==='demo-admin').shift_start,'09:00');
+  assert.equal(updated.records.find(r=>r.id===shift.id).shift_start,'08:30');
+  // Different assigned schedules for same actual clocking times, regardless of later profile edits.
+  const multiDate='2020-01-17',sameIn=multiDate+'T08:35:00+08:00',sameOut=multiDate+'T17:45:00+08:00';
+  updated.records.push(
+    {id:'office-saved',user_id:'demo-admin',time_in:sameIn,time_out:sameOut,status:'approved',hourly_rate:75,shift_start:'08:30:00',shift_end:'17:30:00',break_minutes:60},
+    {id:'warehouse-saved',user_id:'demo-3',time_in:sameIn,time_out:sameOut,status:'approved',hourly_rate:75,shift_start:'07:30',shift_end:'16:30',break_minutes:60},
+    {id:'legacy-shift',user_id:'demo-staff',time_in:sameIn,time_out:sameOut,status:'approved',hourly_rate:75}
+  );
+  storage.set('timeworks-demo-v1',JSON.stringify(updated));await el('refresh').onclick();
+  el('pay-from').value=multiDate;el('pay-to').value=multiDate;el('dtr-current-schedule').checked=true;
+  el('export-dtr').onclick();const multiDtr=await exportedBlob.text();
+  assert.match(multiDtr,/"EMP-001","Alex Reyes","08:30","17:30","08:35","17:45",60,8\.17,5,0\.25,"OT"/);
+  assert.match(multiDtr,/"EMP-003","Daniel Tan","07:30","16:30","08:35","17:45",60,8\.17,65,1\.25,"OT"/);
+  assert.match(multiDtr,/"EMP-002","Mia Cruz","08:30","17:30","08:35","17:45",60,8\.17,5,0\.25,"Schedule assumed \/ OT"/);
   // Employee exports only their own rows, both detailed and summary.
-  await switchEmployee();el('export-payroll').onclick();
+  await switchEmployee();assert.equal(el('shift-settings-panel').classList.contains('hidden'),true);
+  await el('department-shift-form').onsubmit({preventDefault(){}});
+  assert.equal(JSON.parse(storage.get('timeworks-demo-v1')).people.find(p=>p.id==='demo-admin').shift_start,'09:00');
+  el('export-payroll').onclick();
   const staffDetail=await exportedBlob.text();
   assert.match(staffDetail,/"EMP-002"/);assert.doesNotMatch(staffDetail,/"EMP-001"/);
   el('export-payroll-summary').onclick();
@@ -262,14 +307,14 @@ async function main(){
   assert.match(staffCsv,/"EMP-002"/);assert.doesNotMatch(staffCsv,/"EMP-001"/);
   el('export-dtr').onclick();
   const staffDtr=await exportedBlob.text();assert.match(staffDtr,/"EMP-002"/);assert.doesNotMatch(staffDtr,/"EMP-001"/);
-  console.log('PASS: employee ID/demo admin login, account-specific encrypted enrollment without passphrase, present today administrator snapshots, role isolation, expiry, required face verification (synthetic model), rejected unverified/mismatched punches, responsive menu and accessible table markup, demo logic, payroll summary and shift-detail CSV, Philippine time-in/out including overnight shifts, blank open time-out, approval-based pay and employee export isolation, DTR exact columns, break deductions, lateness, overtime, holiday remarks, and invalid settings.');
+  console.log('PASS: employee ID/demo admin login, account-specific encrypted enrollment without passphrase, present today administrator snapshots, role isolation, expiry, required face verification (synthetic model), rejected unverified/mismatched punches, responsive menu and accessible table markup, demo logic, payroll summary and shift-detail CSV, Philippine time-in/out including overnight shifts, blank open time-out, approval-based pay and employee export isolation, DTR exact columns, department and individual schedules, schedule-at-Time-In preservation, mixed-schedule DTR, break deductions, lateness, overtime, holiday remarks, and invalid settings.');
 }
 // Cloud authentication contract test with a synthetic Supabase client; no live service or
 // real accounts are accessed. ID alone must never authenticate an unregistered cloud device.
 async function cloudLoginContract(){
   const accounts=[
-    {id:'cloud-staff',employee_code:'EMP-101',full_name:'Cloud Employee',department:'Operations',hourly_rate:100,active:true,role:'employee',email:'staff@example.test',password:'sample-staff-password'},
-    {id:'cloud-admin',employee_code:'EMP-900',full_name:'Cloud Administrator',department:'Office',hourly_rate:100,active:true,role:'admin',email:'admin@example.test',password:'sample-admin-password'}
+    {id:'cloud-staff',employee_code:'EMP-101',full_name:'Cloud Employee',department:'Operations',hourly_rate:100,active:true,role:'employee',shift_start:'08:30:00',shift_end:'17:30:00',break_minutes:60,email:'staff@example.test',password:'sample-staff-password'},
+    {id:'cloud-admin',employee_code:'EMP-900',full_name:'Cloud Administrator',department:'Office',hourly_rate:100,active:true,role:'admin',shift_start:'08:30:00',shift_end:'17:30:00',break_minutes:60,email:'admin@example.test',password:'sample-admin-password'}
   ];
   let signedIn=null,onAuth=()=>{};
   const cloudVault=new Map();
@@ -297,6 +342,18 @@ async function cloudLoginContract(){
         cloudVault.set(signedIn.id,row);return result({enrollment_id:row.enrollment_id});
       }
       if(name==='get_my_face_template')return result(current||null);
+      if(name==='set_department_schedule'){
+        if(signedIn.role!=='admin')return fail('Administrator required');
+        const targets=accounts.filter(p=>p.department===args.p_department&&p.active);
+        targets.forEach(p=>Object.assign(p,{shift_start:args.p_start,shift_end:args.p_end,break_minutes:args.p_break}));
+        return result(targets.length);
+      }
+      if(name==='update_employee_with_schedule'){
+        if(signedIn.role!=='admin')return fail('Administrator required');
+        const p=accounts.find(x=>x.id===args.p_id);if(!p)return fail('Employee not found');
+        Object.assign(p,{employee_code:args.p_code,full_name:args.p_name,department:args.p_department,hourly_rate:args.p_rate,active:args.p_active,shift_start:args.p_start,shift_end:args.p_end,break_minutes:args.p_break});return result(p);
+      }
+
       if(name==='list_face_enrollments')return signedIn.role==='admin'?result([...cloudVault.values()].map(({user_id,enrollment_id})=>({user_id,enrollment_id}))):fail('Administrator required');
       if(name==='reset_face_enrollment'){
         if(signedIn.role!=='admin')return fail('Administrator required');
@@ -344,7 +401,15 @@ async function cloudLoginContract(){
   el('admin-access').onclick();el('auth-email').value='admin@example.test';el('auth-password').value='sample-admin-password';
   await el('login-form').listeners.submit({preventDefault(){}});
   assert.equal(el('app').classList.contains('hidden'),false);assert.equal(el('profile-name').textContent,'Cloud Administrator');
-  clickNav('employees');
+  clickNav('settings');el('shift-department').value='Operations';el('shift-preset').value='warehouse';el('shift-preset').onchange();
+  await el('department-shift-form').onsubmit({preventDefault(){}});
+  assert.equal(accounts[0].shift_start,'07:30');assert.equal(accounts[0].shift_end,'16:30');
+  assert.equal(accounts[1].shift_start,'08:30:00');
+  clickNav('employees');assert.match(el('employees-table').innerHTML,/07:30–16:30/);
+  events.click({target:{closest:s=>s==='[data-edit]'?{dataset:{edit:'cloud-staff'}}:null}});
+  el('employee-shift-preset').value='office';el('employee-shift-preset').onchange();
+  await el('employee-form').onsubmit({preventDefault(){},target:el('employee-form')});
+  assert.equal(accounts[0].shift_start,'08:30');assert.equal(accounts[0].shift_end,'17:30');
   assert.match(el('employees-table').innerHTML,/Reset face/);
   const id=cloudVault.get('cloud-staff').enrollment_id;
   events.click({target:{closest:s=>s==='[data-reset-face]'?{dataset:{resetFace:'cloud-staff',enrollmentId:id},disabled:false}:null}});
@@ -352,6 +417,6 @@ async function cloudLoginContract(){
   assert.equal(cloudVault.has('cloud-staff'),false);
   await el('signout').onclick();signedIn=accounts[0];await employeeLogin('EMP-101');
   assert.equal(el('enroll').classList.contains('hidden'),false);
-  console.log('PASS: locked cloud enrollment, cross-device account reuse, administrator-only reset, mocked cloud login, first-time auth setup, ID bound to authenticated employee, role isolation and separate admin credentials.');
+  console.log('PASS: cloud shift schedule RPC contract, locked cloud enrollment, cross-device account reuse, administrator-only reset, mocked cloud login, first-time auth setup, ID bound to authenticated employee, role isolation and separate admin credentials.');
 }
 main().then(cloudLoginContract).catch(e=>{console.error(e);process.exitCode=1});

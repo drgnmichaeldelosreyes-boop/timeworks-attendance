@@ -22,6 +22,26 @@
   const photoIsFresh=p=>Number.isFinite(Date.parse(p.captured_at))&&Date.parse(p.captured_at)>=Date.now()-PHOTO_TTL_MS;
 
   const state = {profile:null,people:[],records:[],view:'dashboard',entry:null,loginMode:'employee',pendingCode:'',loginBusy:false,faceEnrolled:false,faceLegacy:false,faceStoreError:false,enrollmentId:null,enrollmentList:[],enrollmentListError:false,client:null,stream:null,models:null,busy:false,photos:[],photoError:false};
+  // Schedules are wall-clock Philippine times, not UTC instants.
+  const SHIFT_PRESETS={
+    office:{shift_start:'08:30',shift_end:'17:30',break_minutes:60},
+    warehouse:{shift_start:'07:30',shift_end:'16:30',break_minutes:60}
+  };
+  const clockMinutes=v=>Number(v.slice(0,2))*60+Number(v.slice(3,5));
+  const validShiftTime=v=>/^([01]\d|2[0-3]):[0-5]\d$/.test(v);
+  function scheduleOf(row){
+    if(!row||row.shift_start==null||row.shift_end==null||row.break_minutes==null||row.break_minutes==='')return null;
+    const start=String(row.shift_start).replace(/:00$/,''),end=String(row.shift_end).replace(/:00$/,'');
+    // Postgres time values include seconds; normal HTML inputs do not.
+    const a=String(row.shift_start).length===5?String(row.shift_start):start,b=String(row.shift_end).length===5?String(row.shift_end):end;
+    const br=Number(row.break_minutes);
+    if(!validShiftTime(a)||!validShiftTime(b)||a===b||!Number.isInteger(br)||br<0||br>(clockMinutes(b)-clockMinutes(a)+1440)%1440)return null;
+    return {shift_start:a,shift_end:b,break_minutes:br};
+  }
+  const demoDefault=p=>SHIFT_PRESETS[String(p.department).trim().toLowerCase()==='warehouse'?'warehouse':'office'];
+  const presetOf=schedule=>Object.keys(SHIFT_PRESETS).find(k=>Object.keys(SHIFT_PRESETS[k]).every(f=>SHIFT_PRESETS[k][f]===schedule?.[f]))||'custom';
+  const scheduleLabel=s=>s?s.shift_start+'–'+s.shift_end+' · '+s.break_minutes+' min break':'Not configured';
+  const scheduleError='Enter different valid start and end times and whole break minutes between 0 and the scheduled shift duration.';
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const money = n => new Intl.NumberFormat('en-PH',{style:'currency',currency:'PHP',minimumFractionDigits:2}).format(n);
   const dateKey = (d=new Date()) => {
@@ -54,9 +74,11 @@
   }
   function getDemo(){
     try {const found=JSON.parse(localStorage.getItem(DEMO_KEY));if(found?.people?.length && Array.isArray(found.records)){
+      let changed=false;
+      found.people.forEach(p=>{if(!scheduleOf(p)){Object.assign(p,demoDefault(p));changed=true;}});
       const prior=Array.isArray(found.photos)?found.photos:[];
       found.photos=prior.filter(p=>photoIsFresh(p)&&photoIsValid(p.photo_b64));
-      if(found.photos.length!==prior.length){try{saveDemo(found);}catch{}}
+      if(changed||found.photos.length!==prior.length){try{saveDemo(found);}catch{}}
       return found;
     }}catch{}
     const people=[
@@ -67,16 +89,17 @@
       {id:'demo-5',employee_code:'EMP-005',full_name:'Gabriel Lim',department:'Warehouse',hourly_rate:82,role:'employee',active:true},
       {id:'demo-6',employee_code:'EMP-006',full_name:'Isabel Santos',department:'E-commerce',hourly_rate:95,role:'employee',active:true}
     ];
+    people.forEach(p=>Object.assign(p,demoDefault(p)));
     const records=[], today=dateKey();
     for(let offset=6;offset>0;offset--){
       const day=shiftDay(today,-offset);
       people.slice(0, offset===6?3:offset===4?5:6).forEach((p,i)=>{
         const stamp=new Date(day+'T08:'+String(i*3).padStart(2,'0')+':00+08:00').toISOString();
-        records.push({id:'seed-'+offset+'-'+i,user_id:p.id,time_in:stamp,time_out:new Date(new Date(stamp).getTime()+(8+i*.03)*3600000).toISOString(),status:offset===1&&i>3?'pending':'approved',hourly_rate:p.hourly_rate,in_method:'local_face',out_method:'local_face'});
+        records.push({id:'seed-'+offset+'-'+i,user_id:p.id,time_in:stamp,time_out:new Date(new Date(stamp).getTime()+(8+i*.03)*3600000).toISOString(),status:offset===1&&i>3?'pending':'approved',hourly_rate:p.hourly_rate,...scheduleOf(p),in_method:'local_face',out_method:'local_face'});
       });
     }
     const now=Date.now();
-    [people[1],people[3],people[5]].forEach((p,i)=>records.push({id:'seed-today-'+i,user_id:p.id,time_in:new Date(now-(i+1)*3600000).toISOString(),time_out:null,status:'pending',hourly_rate:p.hourly_rate,in_method:'local_face'}));
+    [people[1],people[3],people[5]].forEach((p,i)=>records.push({id:'seed-today-'+i,user_id:p.id,time_in:new Date(now-(i+1)*3600000).toISOString(),time_out:null,status:'pending',hourly_rate:p.hourly_rate,...scheduleOf(p),in_method:'local_face'}));
     const data={people,records,photos:[]};saveDemo(data);return data;
   }
   function saveDemo(data){localStorage.setItem(DEMO_KEY,JSON.stringify(data));}
@@ -122,7 +145,7 @@
     const open=openShift(), latest=myShifts()[0], today=dateKey();
     const latestToday=latest&&dateKey(latest.time_in)===today?latest:null;
     const shift=open||latestToday;
-    node.innerHTML='<div><span>Current status</span><b>'+ (open?'Clocked in': 'Clocked out')+'</b></div><div><span>Time in</span><b>'+esc(time(shift?.time_in))+'</b></div><div><span>Time out</span><b>'+esc(time(shift?.time_out))+'</b></div><div><span>Elapsed time</span><b>'+ (open?hours(Math.max(0,(Date.now()-new Date(open.time_in))/3600000)):shift?hours(dur(shift)):'—')+'</b></div>';
+    node.innerHTML='<div><span>'+ (open&&scheduleOf(open)?'Shift at Time In':'Assigned schedule')+'</span><b>'+esc(scheduleLabel(scheduleOf(open)||scheduleOf(state.profile)))+'</b></div><div><span>Current status</span><b>'+ (open?'Clocked in': 'Clocked out')+'</b></div><div><span>Time in</span><b>'+esc(time(shift?.time_in))+'</b></div><div><span>Time out</span><b>'+esc(time(shift?.time_out))+'</b></div><div><span>Elapsed time</span><b>'+ (open?hours(Math.max(0,(Date.now()-new Date(open.time_in))/3600000)):shift?hours(dur(shift)):'—')+'</b></div>';
   }
   function metric(label,value,subtitle,icon){return '<div class="metric"><div class="metric-top"><span>'+esc(label)+'</span><span class="metric-icon">'+esc(icon)+'</span></div><div class="metric-value">'+esc(value)+'</div><small>'+esc(subtitle)+'</small></div>';}
   function attendancePhoto(record,kind,day){
@@ -204,11 +227,11 @@
   function renderEmployees(){
     const q=$('employee-search').value.trim().toLowerCase();
     const rows=state.people.filter(p=>(p.full_name+' '+p.employee_code+' '+p.department).toLowerCase().includes(q)).sort((a,b)=>a.employee_code.localeCompare(b.employee_code));
-    $('employees-table').innerHTML=table(['Employee','Department','Role','Hourly rate','Status','Face enrollment','Action'],rows.map(p=>{
+    $('employees-table').innerHTML=table(['Employee','Department','Role','Work schedule','Hourly rate','Status','Face enrollment','Action'],rows.map(p=>{
       const enrollment=state.enrollmentList.find(x=>x.user_id===p.id);
       const face=state.enrollmentListError?'<span class="pill neutral">Unavailable</span>':enrollment?'<span class="pill approved">Enrolled</span>':'<span class="pill neutral">Not enrolled</span>';
       const reset=enrollment?'<button class="btn outline small" data-reset-face="'+esc(p.id)+'" data-enrollment-id="'+esc(enrollment.enrollment_id)+'">Reset face</button>':'';
-      return [personCell(p),esc(p.department),esc(p.role==='admin'?'Administrator':'Employee'),money(Number(p.hourly_rate)),p.active?'<span class="pill approved">Active</span>':'<span class="pill rejected">Inactive</span>',face,'<div class="actions"><button class="btn outline small" data-edit="'+esc(p.id)+'">Edit</button>'+reset+'</div>'];
+      return [personCell(p),esc(p.department),esc(p.role==='admin'?'Administrator':'Employee'),esc(scheduleLabel(scheduleOf(p))),money(Number(p.hourly_rate)),p.active?'<span class="pill approved">Active</span>':'<span class="pill rejected">Inactive</span>',face,'<div class="actions"><button class="btn outline small" data-edit="'+esc(p.id)+'">Edit</button>'+reset+'</div>'];
     }));
   }
   function payrollRows(){
@@ -268,7 +291,7 @@
     $('signout-label').textContent='Sign out';
     document.querySelectorAll('.admin-only').forEach(x=>x.classList.toggle('hidden',!isAdmin()));
     $('settings-connection').innerHTML='<div class="setting-line"><span>Mode</span><strong>'+ (cloud?'Supabase cloud':'Local demo')+'</strong></div><div class="setting-line"><span>Account</span><strong>'+esc(state.profile.employee_code)+'</strong></div>';
-    renderDashboard(); renderClock(); renderRecords(); if(isAdmin())renderEmployees();else $('employees-table').innerHTML='';renderPayroll();
+    renderDashboard(); renderClock(); renderRecords(); if(isAdmin()){renderEmployees();renderShiftSettings();}else {$('employees-table').innerHTML='';$('shift-department').innerHTML='';$('shift-settings-panel').classList.add('hidden');}renderPayroll();
   }
   function navigate(view){
     if(!state.entry||!state.profile)return;
@@ -462,7 +485,7 @@
     const parts=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:TZ,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}).formatToParts(new Date(d)).filter(p=>p.type!=='literal').map(p=>[p.type,p.value]));
     return parts.year+'-'+parts.month+'-'+parts.day+' '+parts.hour+':'+parts.minute+':'+parts.second;
   };
-  // DTR assumptions are selected at export time, not stored as actual breaks or pay rules.
+  // Recorded shifts keep their schedule at Time In. Legacy reports may use assumptions.
   const dtrClock=(stamp,day)=>{
     if(!stamp)return '';
     const local=phtStamp(stamp), clock=local.slice(17)==='00'?local.slice(11,16):local.slice(11);
@@ -473,21 +496,20 @@
   $('export-dtr').onclick=()=>{
     const from=$('pay-from').value,to=$('pay-to').value;
     if(!validDay(from)||!validDay(to)||from>to){toast('Select a valid pay period.');return;}
-    const start=$('dtr-start').value,end=$('dtr-end').value,breakValue=$('dtr-break').value.trim(),breakMins=Number(breakValue);
-    const validTime=v=>/^([01]\d|2[0-3]):[0-5]\d$/.test(v);
-    if(!validTime(start)||!validTime(end)||start===end){toast('Enter different, valid shift start and end times.');return;}
-    const minutes=v=>Number(v.slice(0,2))*60+Number(v.slice(3,5));
-    const shiftMinutes=(minutes(end)-minutes(start)+1440)%1440;
-    if(!breakValue||!Number.isInteger(breakMins)||breakMins<0||breakMins>shiftMinutes){toast('Enter whole break minutes between 0 and the scheduled shift duration.');return;}
+    const legacy=scheduleOf({shift_start:$('dtr-start').value,shift_end:$('dtr-end').value,break_minutes:$('dtr-break').value.trim()});
+    const currentFallback=$('dtr-current-schedule').checked;
     const holidayDates=$('dtr-holidays').value.trim().split(/[\s,]+/).filter(Boolean);
     if(holidayDates.some(day=>!validDay(day))){toast('Enter holiday dates as YYYY-MM-DD, separated by commas.');return;}
     const holidays=new Set(holidayDates);
     const rows=state.records.filter(r=>(isAdmin()||r.user_id===state.profile?.id)&&dateKey(r.time_in)>=from&&dateKey(r.time_in)<=to)
       .sort((a,b)=>dateKey(a.time_in).localeCompare(dateKey(b.time_in))||person(a.user_id).employee_code.localeCompare(person(b.user_id).employee_code)||new Date(a.time_in)-new Date(b.time_in));
+    if(rows.some(r=>!scheduleOf(r)&&!(currentFallback&&scheduleOf(person(r.user_id)))&&!legacy)){toast(scheduleError);return;}
     download('timeworks-dtr.csv',[
       ['Date','Emp ID','Name','Shift Start','Shift End','Time In','Time Out','Break (mins)','Worked Hours','Late (mins)','Overtime (hrs)','Remarks'],
       ...rows.map(r=>{
         const day=dateKey(r.time_in),p=person(r.user_id),actualIn=new Date(r.time_in);
+        const saved=scheduleOf(r),assumed=currentFallback&&!saved&&scheduleOf(p);
+        const {shift_start:start,shift_end:end,break_minutes:breakMins}=saved||assumed||legacy;
         const plannedStart=new Date(day+'T'+start+':00+08:00');
         const plannedEnd=new Date((end<start?shiftDay(day,1):day)+'T'+end+':00+08:00');
         const completed=!!r.time_out,elapsedMins=completed?dur(r)*60:0;
@@ -498,6 +520,7 @@
         const overtime=Math.min(worked,afterEnd);
         const remarks=[];
         if(holidays.has(day))remarks.push('Holiday');
+        if(assumed)remarks.push('Schedule assumed');
         if(completed&&overtime>0)remarks.push('OT');
         if(!completed)remarks.push('Missing time out');
         else if(r.status!=='approved')remarks.push(statusText(status(r)));
@@ -545,6 +568,37 @@
       await loadData();render();toast('Shift '+verdict+'.');
     }catch(e){toast(e.message);}finally{btn.disabled=false;}
   }
+  function setScheduleInputs(prefix,schedule){
+    $(prefix+'-start').value=schedule.shift_start;$(prefix+'-end').value=schedule.shift_end;$(prefix+'-break').value=String(schedule.break_minutes);
+    $(prefix+'-preset').value=presetOf(schedule);
+  }
+  function readScheduleInputs(prefix){return scheduleOf({shift_start:$(prefix+'-start').value,shift_end:$(prefix+'-end').value,break_minutes:$(prefix+'-break').value.trim()});}
+  for(const prefix of ['shift','employee-shift']){
+    $(prefix+'-preset').onchange=()=>{const preset=SHIFT_PRESETS[$(prefix+'-preset').value];if(preset)setScheduleInputs(prefix,preset);};
+    for(const key of ['start','end','break'])$(prefix+'-'+key).oninput=()=>{$(prefix+'-preset').value=presetOf(readScheduleInputs(prefix));};
+  }
+  function renderShiftSettings(){
+    const select=$('shift-department'),previous=select.value;
+    const departments=[...new Set(state.people.filter(p=>p.active).map(p=>p.department))].sort((a,b)=>a.localeCompare(b));
+    select.innerHTML='<option value="">Select department</option>'+departments.map(d=>'<option value="'+esc(d)+'">'+esc(d)+'</option>').join('');
+    select.value=departments.includes(previous)?previous:'';
+    $('shift-settings-panel').classList.toggle('hidden',!isAdmin());
+  }
+  $('department-shift-form').onsubmit=async e=>{
+    e.preventDefault();if(!isAdmin())return;
+    const department=$('shift-department').value,schedule=readScheduleInputs('shift'),error=$('shift-error');error.textContent='';
+    const count=state.people.filter(p=>p.active&&p.department===department).length;
+    if(!department||!count){error.textContent='Select a department with active employees.';return;}
+    if(!schedule){error.textContent=scheduleError;return;}
+    if(!confirm('Apply '+scheduleLabel(schedule)+' to '+count+' active employee(s) in '+department+'? Previously recorded shifts will not change.'))return;
+    const btn=$('shift-apply');btn.disabled=true;
+    try{
+      let updated;
+      if(cloud)updated=requireData(await state.client.rpc('set_department_schedule',{p_department:department,p_start:schedule.shift_start,p_end:schedule.shift_end,p_break:schedule.break_minutes}));
+      else{const d=getDemo(),targets=d.people.filter(p=>p.active&&p.department===department);targets.forEach(p=>Object.assign(p,schedule));saveDemo(d);updated=targets.length;}
+      await loadData();render();toast('Schedule updated for '+updated+' employee(s).');
+    }catch(err){error.textContent=err.message;}finally{btn.disabled=false;}
+  };
   $('add-employee').onclick=()=>employeeDialog();
   $('close-dialog').onclick=()=>$('employee-dialog').close();
   function employeeDialog(id){
@@ -559,6 +613,7 @@
     form.elements.full_name.value=p?.full_name||'';
     form.elements.department.value=p?.department||'';
     form.elements.hourly_rate.value=p?.hourly_rate??'';
+    setScheduleInputs('employee-shift',scheduleOf(p)||SHIFT_PRESETS.office);
     form.elements.active.checked=p?.active??true;
     form.elements.active.disabled=p?.id===state.profile.id&&isAdmin();
     $('employee-modal-title').textContent=p?'Edit employee':'Add employee';
@@ -568,11 +623,14 @@
     e.preventDefault();if(!isAdmin())return;const f=e.target.elements,existing=f.existing_id.value;
     const row={id:existing||(cloud?f.user_id.value.trim():crypto.randomUUID()),employee_code:f.employee_code.value.trim(),full_name:f.full_name.value.trim(),department:f.department.value.trim(),hourly_rate:Number(f.hourly_rate.value),active:f.active.checked};
     if(!row.employee_code||!row.full_name||!row.department){$('employee-error').textContent='Please fill all required fields.';return;}
+    const schedule=readScheduleInputs('employee-shift');
+    if(!schedule){$('employee-error').textContent=scheduleError;return;}
+    Object.assign(row,schedule);
     const btn=e.target.querySelector('[type="submit"]');btn.disabled=true;
     try{
       if(cloud){
-        if(existing)requireData(await state.client.rpc('update_employee',{p_id:row.id,p_code:row.employee_code,p_name:row.full_name,p_department:row.department,p_rate:row.hourly_rate,p_active:row.active}));
-        else requireData(await state.client.rpc('create_employee',{p_id:row.id,p_code:row.employee_code,p_name:row.full_name,p_department:row.department,p_rate:row.hourly_rate,p_active:row.active}));
+        if(existing)requireData(await state.client.rpc('update_employee_with_schedule',{p_id:row.id,p_code:row.employee_code,p_name:row.full_name,p_department:row.department,p_rate:row.hourly_rate,p_active:row.active,p_start:row.shift_start,p_end:row.shift_end,p_break:row.break_minutes}));
+        else requireData(await state.client.rpc('create_employee_with_schedule',{p_id:row.id,p_code:row.employee_code,p_name:row.full_name,p_department:row.department,p_rate:row.hourly_rate,p_active:row.active,p_start:row.shift_start,p_end:row.shift_end,p_break:row.break_minutes}));
       }else{
         const d=getDemo();if(d.people.some(p=>p.id!==row.id&&p.employee_code.toUpperCase()===row.employee_code.toUpperCase()))throw Error('Employee code must be unique.');
         const p=d.people.find(x=>x.id===row.id);if(p)Object.assign(p,row);else d.people.push({...row,role:'employee'});saveDemo(d);
@@ -803,7 +861,7 @@
         const saved=await vaultRead(faceKey());if(!saved||localEnrollmentId(saved)!==enrollmentId)throw Error('Enrollment changed. Refresh first.');
         const d=getDemo(),active=d.records.find(r=>r.user_id===identity&&!r.time_out);
         const stamp=new Date().toISOString();let record;
-        if(action==='in'){if(active)throw Error('You already have an open shift.');record={id:crypto.randomUUID(),user_id:identity,time_in:stamp,time_out:null,status:'pending',hourly_rate:state.profile.hourly_rate,in_method:method};d.records.unshift(record);}
+        if(action==='in'){if(active)throw Error('You already have an open shift.');record={id:crypto.randomUUID(),user_id:identity,time_in:stamp,time_out:null,status:'pending',hourly_rate:state.profile.hourly_rate,...scheduleOf(d.people.find(p=>p.id===identity)),in_method:method};d.records.unshift(record);}
         else{if(!active)throw Error('No open shift to close.');active.time_out=stamp;active.out_method=method;record=active;}
         d.photos.push({attendance_id:record.id,punch:action,photo_b64:photo,captured_at:stamp});
         saveDemo(d);
